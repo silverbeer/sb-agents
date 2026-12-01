@@ -1,4 +1,5 @@
-"""MissingTable reads for one Fest day: matches, conference tables, Power Rating, picks.
+"""MissingTable reads for one Fest day: matches, conference tables, Power Rating,
+cross-conference leaderboards, picks.
 
 Read-only. Every call is logged-in (`MT_MOTD_TOKEN`, the motd-agent service account,
 `X-MT-Client: sb-agents`); writing the pick is sb-support's job, with the same token.
@@ -22,6 +23,7 @@ log = logging.getLogger("motd_agent")
 # The Fest's local time: "tomorrow" and the CronJob's 18:00 are both Phoenix time.
 TZ = ZoneInfo("America/Phoenix")
 PAGE = 500
+LEADERBOARD_LIMIT = 50  # rows per board; only the top 10 are cited
 # Not played: never a Match of the Day candidate.
 DEAD_STATUSES = frozenset({"cancelled", "canceled", "postponed", "abandoned"})
 
@@ -92,6 +94,8 @@ class MotdReader(Protocol):
     async def table(self, age_group_id: int, conference_id: int) -> list[dict[str, Any]]: ...
 
     async def rankings(self, age_group: str, league: str) -> dict[str, Any] | None: ...
+
+    async def leaderboards(self, age_group: str, league: str) -> dict[str, Any] | None: ...
 
     async def picks(self, tournament_id: int, day: date) -> list[dict[str, Any]]: ...
 
@@ -184,6 +188,22 @@ class LiveMotdMt:
             return None
         if not body.get("teams"):
             log.info("no Power Rating run for %s %s: %s", age_group, league, body.get("reason"))
+            return None
+        return body
+
+    async def leaderboards(self, age_group: str, league: str) -> dict[str, Any] | None:
+        """The cross-conference stat boards (SB-1934), or None when there are none or
+        they can't be read. Optional input like the Power Rating: never a failed run.
+        """
+        params = {"age_group": age_group, "league": league, "limit": LEADERBOARD_LIMIT}
+        try:
+            body = await self._json("/api/leaderboards", params)
+        except MtError:
+            log.warning("no leaderboards for %s %s", age_group, league, exc_info=True)
+            return None
+        if not isinstance(body, dict) or body.get("error") or not body.get("boards"):
+            reason = body.get("reason") if isinstance(body, dict) else None
+            log.info("no leaderboards for %s %s: %s", age_group, league, reason)
             return None
         return body
 

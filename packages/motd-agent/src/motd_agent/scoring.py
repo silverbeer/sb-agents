@@ -7,8 +7,9 @@ Conferences are never compared with each other; only a team's standing *in its o
 table* counts.
 
 Pure: no I/O. `build_placements` turns MT's tables (and the Power Rating, when there is
-a run) into per-team placements; `score` ranks one match; `rank_slots` groups a day's
-matches into slots (age group, stage) and orders each.
+a run) into per-team placements; `apply_leaderboards` adds each placed team's best
+top-10 cross-conference leaderboard rank; `score` ranks one match; `rank_slots` groups a
+day's matches into slots (age group, stage) and orders each.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ LOW_SAMPLE_GAMES = 4  # fewer games played than this: early-season numbers
 LOW_SAMPLE_PENALTY = 5.0  # per low-sample team
 RATING_WEIGHT = 4.0  # per team, times its rating normalised 0..1 within its run
 MIN_TITLE_GAMES = 4  # games before a team can be its conference's best attack/defense
+LEADER_TOP_N = 10  # a cross-conference leaderboard rank is cited when it is this or better
+LEADER_BONUS = 1.0  # per team with one: a nudge, worth half a place in the position sum
 
 NORTHEAST_MARKERS = ("northeast", "new england")
 
@@ -74,6 +77,7 @@ class Placement:
     tier: str | None = None
     comparable_nationally: bool = False
     national_published: bool = False
+    leader: Leader | None = None  # best top-10 per-match leaderboard rank, if any
 
     @property
     def conference_key(self) -> tuple[str, str]:
@@ -103,6 +107,17 @@ class Placement:
         if self.position is None or not self.table_size:
             return 1.0
         return min(self.position / self.table_size, 1.0)
+
+
+@dataclass(frozen=True)
+class Leader:
+    """A team's rank on one per-match cross-conference leaderboard (`GET /api/leaderboards`)."""
+
+    board: str  # ppg | gf_pg | ga_pg | gd_pg
+    rank: int
+    of: int  # the board's ranked_count
+    age_group: str
+    league: str
 
 
 Placements = dict[tuple[int, int], Placement]  # (age_group_id, team_id) -> placement
@@ -239,6 +254,44 @@ def _apply_rating(out: Placements, age_group_id: int, league: str, run: dict[str
         out[key] = replace(p, **changes)
 
 
+# Per-match boards only, in the order a tie between two of a team's ranks is settled.
+LEADER_BOARDS = ("ppg", "gf_pg", "ga_pg", "gd_pg")
+
+
+def apply_leaderboards(
+    placements: Placements, age_group_id: int, age_group: str, league: str, body: dict[str, Any]
+) -> Placements:
+    """Each placed team (of this age group and league) with its best top-10 rank on a
+    per-match board: the lowest rank, ties to the earlier board in LEADER_BOARDS.
+
+    Teams in no table stay unplaced: a leaderboard row alone places nobody.
+    """
+    best: dict[int, Leader] = {}
+    for board in body.get("boards") or []:
+        key = board.get("key")
+        if key not in LEADER_BOARDS:
+            continue
+        of = int(board.get("ranked_count") or 0)
+        for r in board.get("rows") or []:
+            rank = r.get("rank")
+            tid = (r.get("team") or {}).get("id")
+            if rank is None or tid is None or not 1 <= int(rank) <= min(LEADER_TOP_N, of):
+                continue  # unranked, outside the top 10, or no "of N" to state
+            lead = Leader(str(key), int(rank), of, age_group, league)
+            old = best.get(int(tid))
+            if old is None or (lead.rank, LEADER_BOARDS.index(lead.board)) < (
+                old.rank,
+                LEADER_BOARDS.index(old.board),
+            ):
+                best[int(tid)] = lead
+    out = dict(placements)
+    for tid, lead in best.items():
+        p = out.get((age_group_id, tid))
+        if p is not None and p.league == league:
+            out[(age_group_id, tid)] = replace(p, leader=lead)
+    return out
+
+
 # --- one match ----------------------------------------------------------------------
 
 
@@ -310,6 +363,7 @@ def score(m: Match, home: Placement | None, away: Placement | None) -> Scored:
     within += STAGE_BONUS[stage_kind(m)]
     within -= LOW_SAMPLE_PENALTY * sum(1 for p in sides if p is not None and p.low_sample)
     within += RATING_WEIGHT * sum(p.rating_norm or 0.0 for p in sides if p is not None)
+    within += LEADER_BONUS * sum(1 for p in sides if p is not None and p.leader is not None)
     ppg = sum(p.ppg or 0.0 for p in sides if p is not None)
     return Scored(m, home, away, t, t * TIER_WEIGHT + within, ppg)
 

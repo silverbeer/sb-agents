@@ -7,9 +7,10 @@ from datetime import date
 
 from motd_agent.mt import Match, Team
 from motd_agent.scoring import Placement, rank_slots
-from motd_agent.slack_post import suggestion_message
+from motd_agent.slack_post import CONTRACT_VERSION, ranking_link, suggestion_message
 from motd_agent.writer import pitch, write
-from sb_support.motd import MotdSuggestion, pick_body
+from sb_support.motd import CONTRACT_VERSION as SB_CONTRACT_VERSION
+from sb_support.motd import MotdApi, MotdSuggestion, pick_body
 from sb_support.slack_motd import PICK_ACTION, SKIP_ACTION
 
 DAY = date(2026, 12, 2)
@@ -61,3 +62,23 @@ def test_block_ids_and_action_ids_match() -> None:
     action_ids = [e["action_id"] for e in actions["elements"]]
     assert all(PICK_ACTION.match(a) for a in action_ids[:-1]) and action_ids[-1] == SKIP_ACTION
     assert [e["value"] for e in actions["elements"][:-1]] == ["1", "2", "3"]
+
+
+def test_the_slot_league_is_read_back_and_both_sides_link_the_same_ranking(monkeypatch) -> None:
+    monkeypatch.setenv("MT_WEB_URL", "https://web.test")
+    msg = posted()
+    # The league is an additive field: same contract version on both sides.
+    assert msg["metadata"]["event_payload"]["v"] == CONTRACT_VERSION == SB_CONTRACT_VERSION == 1
+    assert msg["metadata"]["event_payload"]["slot"]["league"] == "Homegrown"
+    s = MotdSuggestion.from_metadata(msg["metadata"])
+    assert s is not None and s.league == "Homegrown"
+    link = ranking_link("U17", "Homegrown")
+    assert MotdApi("https://api.test", token="t").ranking_link("U17", s.league) == link
+    assert any(link in e.get("text", "") for b in msg["blocks"] for e in b.get("elements", []))
+
+
+def test_a_suggestion_without_a_league_still_reads_as_homegrown() -> None:
+    meta = posted()["metadata"]
+    del meta["event_payload"]["slot"]["league"]
+    s = MotdSuggestion.from_metadata(meta)
+    assert s is not None and s.league == "Homegrown"

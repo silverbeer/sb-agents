@@ -1,7 +1,8 @@
 """One day's run: read the matches, rank each slot, post one Slack message per slot.
 
     matches that day? no → nothing (exit 0, no post, no alert)
-    per age group: conference tables (+ Power Rating per league, when there is a run)
+    per age group: conference tables (+ Power Rating per league, when there is a run;
+                   + cross-conference leaderboards per placed league, when MT has them)
     per slot (age group, stage):
         picked already → leave it alone (logged)
         < MIN_CANDIDATES matches → a `too_few_loaded` note, no buttons
@@ -23,7 +24,14 @@ from datetime import date
 from typing import Any, Literal
 
 from motd_agent.mt import Match, MotdReader
-from motd_agent.scoring import Placements, Slot, SlotKey, build_placements, rank_slots
+from motd_agent.scoring import (
+    Placements,
+    Slot,
+    SlotKey,
+    apply_leaderboards,
+    build_placements,
+    rank_slots,
+)
 from motd_agent.slack_post import (
     MIN_CANDIDATES,
     TOP_N,
@@ -55,7 +63,8 @@ async def safe_notify(notify: Notify, **fields: Any) -> None:
 
 
 async def placements_for(mt: MotdReader, tournament_id: int, matches: list[Match]) -> Placements:
-    """Placements for every age group playing that day; the Power Rating once per league."""
+    """Placements for every age group playing that day; the Power Rating once per league,
+    the leaderboards once per league a team is placed in."""
     out: Placements = {}
     ages = {m.age_group_id: m.age_group for m in matches}
     for age_id, age in sorted(ages.items()):
@@ -63,8 +72,23 @@ async def placements_for(mt: MotdReader, tournament_id: int, matches: list[Match
         tables = {int(c["id"]): await mt.table(age_id, int(c["id"])) for c in confs}
         leagues = sorted({str(c["league"]) for c in confs if c.get("league")})
         rankings = {league: await mt.rankings(age, league) for league in leagues}
-        out |= build_placements(age_id, confs, tables, rankings)
+        placed = build_placements(age_id, confs, tables, rankings)
+        for league in sorted({p.league for p in placed.values() if p.league}):
+            placed = await _with_leaders(mt, placed, age_id, age, league)
+        out |= placed
     return out
+
+
+async def _with_leaders(
+    mt: MotdReader, placed: Placements, age_id: int, age: str, league: str
+) -> Placements:
+    """Leaderboard ranks are extra facts: no boards, or bad ones, leave placements as is."""
+    try:
+        body = await mt.leaderboards(age, league)
+        return apply_leaderboards(placed, age_id, age, league, body) if body else placed
+    except Exception:  # noqa: BLE001 - optional input must not fail the run
+        log.warning("leaderboards for %s %s skipped", age, league, exc_info=True)
+        return placed
 
 
 def is_picked(key: SlotKey, picks: list[dict[str, Any]]) -> bool:

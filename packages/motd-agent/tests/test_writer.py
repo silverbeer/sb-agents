@@ -1,7 +1,7 @@
 import pytest
 from motd_fakes import match, place
 
-from motd_agent.scoring import score
+from motd_agent.scoring import Leader, score
 from motd_agent.writer import Pitch, check_draft, draft_for, pitch, write
 from motw_agent.writer import Draft, Reason
 
@@ -170,3 +170,50 @@ def test_the_only_for_compass_regions() -> None:
     assert in_conference(place(1, 1, "Mid-Atlantic")) == "in the Mid-Atlantic"
     assert in_conference(place(1, 1, "Mid-America")) == "in Mid-America"
     assert in_conference(place(1, 1, "Florida")) == "in Florida"
+
+
+@pytest.mark.parametrize(
+    ("board", "phrase"),
+    [
+        ("ppg", "points per match"),
+        ("gf_pg", "goals per match"),
+        ("ga_pg", "fewest conceded per match"),
+        ("gd_pg", "goal difference per match"),
+    ],
+)
+def test_a_leaderboard_rank_is_one_grounded_reason_per_team(board: str, phrase: str) -> None:
+    lead = Leader(board, 2, 140, "U17", "Homegrown")
+    p = pitch(
+        score(
+            match(1, 10, 20),
+            place(10, 1, NE, leader=lead),
+            place(20, 3, SE, leader=Leader("ppg", 9, 140, "U17", "Homegrown")),
+        )
+    )
+    d = draft_for(p)
+    texts = [r.text for r in d.reasons]
+    assert f"Team 10: 2nd of 140 in U17 Homegrown for {phrase}" in texts
+    assert "Team 20: 9th of 140 in U17 Homegrown for points per match" in texts
+    assert [f.id for f in p.facts if ":lead:" in f.id] == ["1:lead:home", "1:lead:away"]
+    # After each team's standing, before the stage.
+    ids = [r.fact_ids[0].split(":", 1)[1] for r in d.reasons]
+    assert ids[:5] == ["xconf", "pos:home", "pos:away", "lead:home", "lead:away"]
+    assert check_draft(p, d) == []
+    assert not write(p).fallback
+
+
+def test_a_leaderboard_rank_needs_its_fact() -> None:
+    p = clash()
+    d = draft_for(p)
+    bad = Reason(
+        text="Team 10: 2nd of 140 in U17 Homegrown for points per match",
+        kind="standings",
+        fact_ids=["1:pos:home"],
+    )
+    assert check_draft(p, Draft(blurb=d.blurb, reasons=[*d.reasons[:3], bad]))
+
+
+def test_central_reads_without_the() -> None:
+    from motd_agent.writer import in_conference
+
+    assert in_conference(place(1, 1, "Central (Pro Player Pathway)")) == "in Central"

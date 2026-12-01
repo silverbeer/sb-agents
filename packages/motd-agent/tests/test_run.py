@@ -2,7 +2,8 @@ import json
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
-from motd_fakes import DAY, FakeMt, match, row
+import pytest
+from motd_fakes import DAY, FakeMt, board, leader_row, leaderboards, match, row
 
 from motd_agent.run import is_picked, run, suggest_day
 from motd_agent.scoring import SlotKey
@@ -95,6 +96,7 @@ async def test_one_message_per_slot_skipping_picked_and_noting_too_few() -> None
         "age_group_id": 3,
         "stage": "showcase",
         "stage_label": "Showcase",
+        "league": "Homegrown",
     }
     assert p["candidates"][0]["match_id"] == 102  # the cross-conference 1st vs 1st
     assert p["candidates"][0]["label"] == "Team 10 vs Team 20"
@@ -179,3 +181,80 @@ async def test_outside_the_active_window_does_nothing() -> None:
     assert not mt.calls and not notes.sent
     inside = dict(active_from=date(2026, 12, 1), active_to=date(2026, 12, 12))
     assert await run(9, DAY, FakeMt([]), Out(slack(), "C"), notify=notes, **inside) == 0
+
+
+async def test_leaderboards_are_read_once_per_age_group_and_placed_league() -> None:
+    confs = [*conferences(), {"id": 3, "name": "Northeast", "league": "Academy"}]
+    mt = FakeMt(day_matches(), confs, tables(), picks=picked_ad_cup())
+    await suggest_day(9, DAY, mt, Out(slack(), "C"))
+    # Academy has a conference but no table rows: nobody placed, so no read.
+    assert [c for c in mt.calls if c[0] == "leaderboards"] == [
+        ("leaderboards", "U17", "Homegrown"),
+        ("leaderboards", "U19", "Homegrown"),
+    ]
+
+
+def _showcase_reasons(out: Out) -> list[str]:
+    p = out.sent[0]["metadata"]["event_payload"]
+    return [r["text"] for c in p["candidates"] for r in c["reasons"]]
+
+
+async def test_a_leaderboard_rank_becomes_a_reason() -> None:
+    body = leaderboards(board("ga_pg", [leader_row(20, 2, 0.5)]))
+    # Both titles go to 11 and 21, so match 102 (10 vs 20) has room for the leaderboard reason.
+    t = tables()
+    t[1][1] = row(11, gf=3.0, ga=0.5)
+    t[2][1] = row(21, gf=3.0, ga=0.5)
+    mt = FakeMt(day_matches(), conferences(), t, picks=picked_ad_cup(), leaders={"Homegrown": body})
+    out = Out(slack(), "C")
+    await suggest_day(9, DAY, mt, out)
+    assert "Team 20: 2nd of 140 in U17 Homegrown for fewest conceded per match" in (
+        _showcase_reasons(out)
+    )
+
+
+@pytest.mark.parametrize(
+    "leaders", [{"Homegrown": None}, MtError("GET /api/leaderboards: HTTP 503"), RuntimeError("x")]
+)
+async def test_missing_or_failed_leaderboards_add_nothing_and_never_fail(leaders) -> None:
+    notes = Notes()
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup(), leaders=leaders)
+    out = Out(slack(), "C")
+    assert await run(9, DAY, mt, out, notify=notes) == 0
+    assert not notes.sent
+    assert not any("per match" in t for t in _showcase_reasons(out))
+
+
+async def test_the_suggestion_links_the_ranking_page(monkeypatch) -> None:
+    monkeypatch.delenv("MT_WEB_URL", raising=False)
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup())
+    out = Out(slack(), "C")
+    await suggest_day(9, DAY, mt, out)
+    texts = [
+        e["text"] for b in out.sent[0]["blocks"] if b["type"] == "context" for e in b["elements"]
+    ]
+    assert (
+        "Data: cross-conference leaders → "
+        "<https://missingtable.com/ranking?age=U17&league=Homegrown|Ranking>"
+    ) in texts
+
+
+def test_the_ranking_league_is_the_top_candidates_when_both_share_it() -> None:
+    from motd_fakes import place
+
+    from motd_agent.scoring import rank_slots
+    from motd_agent.slack_post import slot_league
+
+    def league_of(home: str | None, away: str | None) -> str:
+        pl = {
+            (3, t): place(t, 1, c, league=lg)
+            for t, c, lg in ((10, "Northeast", home), (20, "Southeast", away))
+            if lg
+        }
+        [slot] = rank_slots([match(1, 10, 20)], pl)
+        return slot_league(slot)
+
+    assert league_of("Academy", "Academy") == "Academy"
+    assert league_of("Academy", None) == "Academy"
+    assert league_of("Academy", "Homegrown") == "Homegrown"
+    assert league_of(None, None) == "Homegrown"

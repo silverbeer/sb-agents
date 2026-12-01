@@ -13,6 +13,10 @@ length limits) plus the MOTD rules:
 - **National rank only when MT publishes it.** Text about a national rank must cite a
   `:nat:` fact, and those exist only when the run is national and both teams are
   comparable nationally.
+- **Leaderboard ranks are stat-board places, not verdicts.** A team's best top-10 rank
+  on a per-match cross-conference board is stated for the league as a whole ("2nd of
+  140 in U17 Homegrown for fewest conceded per match"), never as one conference
+  against another; at most one per team.
 - **Unplaced teams have no rank.** A team in no table gets no position fact, so nothing
   about its rank can pass the number check.
 
@@ -103,7 +107,7 @@ def short_conference(p: Placement, other: Placement | None = None) -> str:
 
 
 # Names that read with "the": "in the Northeast", "in the Mid-Atlantic", not "in the Florida".
-_REGION = re.compile(r"^(north|south|east|west|central)(east|west)?$|^mid-atlantic$", re.I)
+_REGION = re.compile(r"^(north|south|east|west)(east|west)?$|^mid-atlantic$", re.I)
 
 
 def in_conference(p: Placement, other: Placement | None = None) -> str:
@@ -111,6 +115,15 @@ def in_conference(p: Placement, other: Placement | None = None) -> str:
     name = short_conference(p, other)
     bare = name.split(" ", 1)[1] if name.split(" ", 1)[0] in ("Homegrown", "Academy") else name
     return f"in the {name}" if _REGION.match(bare) else f"in {name}"
+
+
+# How each per-match board reads after "for": "2nd of 140 in U17 Homegrown for ...".
+LEADER_PHRASES = {
+    "ppg": "points per match",
+    "gf_pg": "goals per match",
+    "ga_pg": "fewest conceded per match",
+    "gd_pg": "goal difference per match",
+}
 
 
 def blurb_prefix(m: Match) -> str:
@@ -163,6 +176,15 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
                 "standings",
                 f"{p.team}: fewest conceded {in_conference(p, other)}, "
                 f"{_f(p.ga_pm)} per game over {p.played} games",
+                p.team_id,
+            )
+        if p.leader is not None and p.leader.board in LEADER_PHRASES:
+            lead = p.leader
+            add(
+                f"lead:{side}",
+                "standings",
+                f"{p.team}: {ordinal(lead.rank)} of {lead.of} in {lead.age_group} "
+                f"{lead.league} for {LEADER_PHRASES[lead.board]}",
                 p.team_id,
             )
         if nat and p.national_rank is not None:
@@ -219,8 +241,9 @@ def blurb_for(s: Scored) -> str:
     return text if len(text) <= BLURB_MAX else m.label[:BLURB_MAX]
 
 
-# Reasons in this order: the matchup, then each team's standing, then the stage and form.
-_REASON_ORDER = ("xconf", "attack", "defense", "pos", "nat", "stage", "form")
+# Reasons in this order: the matchup, then each team's standing (its conference table,
+# then its cross-conference leaderboard rank), then the stage and form.
+_REASON_ORDER = ("xconf", "attack", "defense", "pos", "lead", "nat", "stage", "form")
 
 
 def _slug(fact_id: str) -> str:
