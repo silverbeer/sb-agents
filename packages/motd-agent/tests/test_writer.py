@@ -21,10 +21,10 @@ def clash(**kw) -> Pitch:
 def test_a_top3_clash_reads_like_the_brief_and_passes_its_checks() -> None:
     p = clash()
     d = draft_for(p)
-    assert d.blurb == "Northeast leader Team 10 meets Southeast #3 Team 20"
+    assert d.blurb == "Showcase MOTD: Northeast leader Team 10 meets Southeast #3 Team 20"
     texts = [r.text for r in d.reasons]
-    assert texts[0] == "Cross-conference: Homegrown Northeast meets Homegrown Southeast"
-    assert "Team 10: 1st of 19 in Homegrown Northeast, 2.78 PPG over 9 games" in texts
+    assert texts[0] == "Cross-conference: Northeast meets Southeast"
+    assert "Team 10: 1st of 19 in the Northeast, 2.78 PPG over 9 games" in texts
     assert 3 <= len(d.reasons) <= 5 and all(len(t) <= 200 for t in texts)
     assert check_draft(p, d) == []
     assert not write(p).fallback
@@ -40,8 +40,8 @@ def test_attack_vs_defense_cites_its_numbers() -> None:
     )
     d = draft_for(p)
     assert d.blurb == (
-        "Team 10, conference-best attack (2.33 goals per game, Homegrown Northeast), meets "
-        "Team 20, conference-best defense (0.44 conceded per game, Homegrown Southeast)"
+        "Showcase MOTD: Team 10, conference-best attack (2.33 goals per game, Northeast), "
+        "meets Team 20, conference-best defense (0.44 conceded per game, Southeast)"
     )
     assert any("conference-best attack" in r.text for r in d.reasons)
     assert check_draft(p, d) == []
@@ -50,7 +50,7 @@ def test_attack_vs_defense_cites_its_numbers() -> None:
 def test_unplaced_teams_get_no_rank() -> None:
     p = pitch(score(match(1, 10, 20), place(10, 2, NE), None))
     d = draft_for(p)
-    assert d.blurb == "Northeast #2 Team 10 takes on Team 20"
+    assert d.blurb == "Showcase MOTD: Northeast #2 Team 10 takes on Team 20"
     assert not any(f.id.endswith("pos:away") for f in p.facts)
     assert check_draft(p, d) == []
     # Inventing a rank for the unplaced team fails the number check.
@@ -144,3 +144,26 @@ def test_kickoff_is_shown_in_arizona_time():
     assert _kickoff("2026-12-02T09:00:00") == "9:00 AM MST"
     assert _kickoff("not a time") == "not a time"
     assert _kickoff(None) is None
+
+
+def test_wording_is_short_and_stage_prefixed() -> None:
+    import dataclasses
+
+    from motd_agent.writer import blurb_prefix, in_conference, short_conference
+
+    ppp_se = place(10, 1, "Southeast (Pro Player Pathway)")
+    ppp_ne = place(20, 3, "Northeast (Pro Player Pathway)")
+    assert short_conference(ppp_se, ppp_ne) == "Southeast"
+    assert in_conference(ppp_se, ppp_ne) == "in the Southeast"
+    m = match(1, 10, 20)
+    assert blurb_prefix(m).endswith(" MOTD: ")
+    assert blurb_prefix(dataclasses.replace(m, stage_key=None, stage_label=None)) == "MOTD: "
+
+
+def test_the_only_for_compass_regions() -> None:
+    from motd_agent.writer import in_conference
+
+    assert in_conference(place(1, 1, "Northeast")) == "in the Northeast"
+    assert in_conference(place(1, 1, "Mid-Atlantic")) == "in the Mid-Atlantic"
+    assert in_conference(place(1, 1, "Mid-America")) == "in Mid-America"
+    assert in_conference(place(1, 1, "Florida")) == "in Florida"
