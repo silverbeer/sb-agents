@@ -93,6 +93,32 @@ def national_gate(home: Placement | None, away: Placement | None) -> bool:
     )
 
 
+def short_conference(p: Placement, other: Placement | None = None) -> str:
+    """ "Southeast": the conference without its "(Pro Player Pathway)" tail. The league
+    ("Homegrown Southeast") only when the other team plays in a different league."""
+    name = re.sub(r"\s*\([^)]*\)\s*$", "", p.conference).strip() or p.conference
+    if other is not None and other.league != p.league:
+        return f"{p.league} {name}"
+    return name
+
+
+# Names that read with "the": "in the Northeast", "in the Mid-Atlantic", not "in the Florida".
+_REGION = re.compile(r"^(north|south|east|west|central)(east|west)?$|^mid-atlantic$", re.I)
+
+
+def in_conference(p: Placement, other: Placement | None = None) -> str:
+    """ "in the Southeast" for a region, "in Florida" for a place."""
+    name = short_conference(p, other)
+    bare = name.split(" ", 1)[1] if name.split(" ", 1)[0] in ("Homegrown", "Academy") else name
+    return f"in the {name}" if _REGION.match(bare) else f"in {name}"
+
+
+def blurb_prefix(m: Match) -> str:
+    """ "Pro Player Pathway MOTD: "; plain "MOTD: " for a match with no stage."""
+    stage = m.stage_label or (m.stage_key.replace("_", " ").title() if m.stage_key else "")
+    return f"{stage} MOTD: " if stage else "MOTD: "
+
+
 def facts_for(s: Scored) -> tuple[MotwFact, ...]:
     """What may be said about this match, each with an id the reasons cite."""
     m = s.match
@@ -107,13 +133,14 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
         add(
             "xconf",
             "storyline",
-            f"Cross-conference: {s.home.conference_label} meets {s.away.conference_label}",
+            f"Cross-conference: {short_conference(s.home, s.away)} meets "
+            f"{short_conference(s.away, s.home)}",
         )
     nat = national_gate(s.home, s.away)
-    for side, p in (("home", s.home), ("away", s.away)):
+    for side, p, other in (("home", s.home, s.away), ("away", s.away, s.home)):
         if p is None or p.position is None:
             continue
-        where = f"{ordinal(p.position)} of {p.table_size} in {p.conference_label}"
+        where = f"{ordinal(p.position)} of {p.table_size} {in_conference(p, other)}"
         if p.position_source == "rating":
             where += " by MT Power Rating"
         stats = (
@@ -126,7 +153,7 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
             add(
                 f"attack:{side}",
                 "standings",
-                f"{p.team}: conference-best attack in {p.conference_label}, "
+                f"{p.team}: conference-best attack {in_conference(p, other)}, "
                 f"{_f(p.gf_pm)} goals per game over {p.played} games",
                 p.team_id,
             )
@@ -134,7 +161,7 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
             add(
                 f"defense:{side}",
                 "standings",
-                f"{p.team}: conference-best defense in {p.conference_label}, "
+                f"{p.team}: conference-best defense {in_conference(p, other)}, "
                 f"{_f(p.ga_pm)} conceded per game over {p.played} games",
                 p.team_id,
             )
@@ -165,9 +192,7 @@ def _who(p: Placement | None, other: Placement | None, name: str) -> str:
     """ "Northeast leader X" / "Southeast #3 X" for a placed team; just X otherwise."""
     if p is None or p.position is None:
         return name
-    conf = p.conference
-    if other is not None and other.conference == p.conference:  # same name, other league
-        conf = p.conference_label
+    conf = short_conference(p, other)
     rank = "leader" if p.position == 1 else f"#{p.position}"
     return f"{conf} {rank} {name}"
 
@@ -181,16 +206,16 @@ def blurb_for(s: Scored) -> str:
         assert att.gf_pm is not None and dfn.ga_pm is not None
         text = (
             f"{att.team}, conference-best attack ({_f(att.gf_pm)} goals per game, "
-            f"{att.conference_label}), meets {dfn.team}, conference-best defense "
-            f"({_f(dfn.ga_pm)} conceded per game, {dfn.conference_label})"
+            f"{short_conference(att, dfn)}), meets {dfn.team}, conference-best defense "
+            f"({_f(dfn.ga_pm)} conceded per game, {short_conference(dfn, att)})"
         )
-        if len(text) <= BLURB_MAX:
-            return text
+        if len(blurb_prefix(m) + text) <= BLURB_MAX:
+            return blurb_prefix(m) + text
     if h is None and a is None:
         stage = m.stage_label or m.stage_key or ""
         return f"{m.home.name} vs {m.away.name}, {m.age_group} {stage}".strip()
     verb = "meets" if h is not None and a is not None else "takes on"
-    text = f"{_who(h, a, m.home.name)} {verb} {_who(a, h, m.away.name)}"
+    text = blurb_prefix(m) + f"{_who(h, a, m.home.name)} {verb} {_who(a, h, m.away.name)}"
     return text if len(text) <= BLURB_MAX else m.label[:BLURB_MAX]
 
 
