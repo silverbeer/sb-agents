@@ -97,6 +97,63 @@ def api_match(mid: int, home: int, away: int, **kw: Any) -> dict[str, Any]:
     }
 
 
+def leader_row(team_id: int, rank: int | None, value: float, *, gp: int = 8) -> dict[str, Any]:
+    """A `LeaderRow` of `GET /api/leaderboards` (MT mt_tools/leaderboards.py)."""
+    return {
+        "rank": rank,
+        "team": {"id": team_id, "name": f"Team {team_id}"},
+        "club_id": None,
+        "club_logo_url": None,
+        "conference": "Southeast",
+        "no_conference": False,
+        "gp": gp,
+        "w": 5,
+        "d": 2,
+        "l": 1,
+        "value": value,
+        "pro_games": None,
+    }
+
+
+def board(key: str, rows: list[dict[str, Any]], ranked_count: int = 140) -> dict[str, Any]:
+    """A `Board`: per-match boards are `per_game`; fewest-first boards are `lower`."""
+    return {
+        "key": key,
+        "title": key,
+        "variant": "per_game" if key.endswith(("_pg", "ppg")) else "total",
+        "better": "lower" if key.startswith("ga") else "higher",
+        "rows": rows,
+        "unranked_count": 3,
+        "ranked_count": ranked_count,
+    }
+
+
+def leaderboards(*boards: dict[str, Any], league: str = "Homegrown") -> dict[str, Any]:
+    """A `LeaderboardsResult` body for U17."""
+    return {
+        "league": league,
+        "age_group": {"id": 3, "name": "U17"},
+        "season": {"id": 7, "name": "2026-2027"},
+        "boards": list(boards),
+        "unranked": [],
+        "unranked_count": 3,
+        "coverage": {
+            "teams": 143,
+            "matches": 600,
+            "conferences": 12,
+            "min_gp": 6,
+            "competitions_present": ["League"],
+            "competitions_absent": ["Flex"],
+            "teams_without_conference": 0,
+            "matches_without_score": 0,
+            "sides_other_age_group": 0,
+            "note": "a stat board, not a ranking",
+        },
+        "reason": None,
+        "error": None,
+    }
+
+
 class FakeMt:
     """MT for one day: matches, one conference list per age group, tables, picks."""
 
@@ -107,12 +164,14 @@ class FakeMt:
         tables: dict[int, list[dict[str, Any]]] | None = None,
         rankings: dict[str, dict[str, Any] | None] | None = None,
         picks: list[dict[str, Any]] | None = None,
+        leaders: dict[str, dict[str, Any] | None] | Exception | None = None,
     ) -> None:
         self._matches = matches or []
         self._conferences = conferences or []
         self._tables = tables or {}
         self._rankings = rankings or {}
         self._picks = picks or []
+        self._leaders = leaders or {}
         self.calls: list[tuple[Any, ...]] = []
 
     async def matches(self, tournament_id: int, day: date) -> list[Match]:
@@ -132,6 +191,12 @@ class FakeMt:
     async def rankings(self, age_group: str, league: str) -> dict[str, Any] | None:
         self.calls.append(("rankings", age_group, league))
         return self._rankings.get(league)
+
+    async def leaderboards(self, age_group: str, league: str) -> dict[str, Any] | None:
+        self.calls.append(("leaderboards", age_group, league))
+        if isinstance(self._leaders, Exception):
+            raise self._leaders
+        return self._leaders.get(league)
 
     async def picks(self, tournament_id: int, day: date) -> list[dict[str, Any]]:
         self.calls.append(("picks", day))

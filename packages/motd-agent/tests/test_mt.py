@@ -2,7 +2,7 @@ from datetime import datetime
 
 import httpx
 import pytest
-from motd_fakes import DAY, api_match
+from motd_fakes import DAY, api_match, board, leader_row, leaderboards
 
 from motd_agent.mt import TZ, LiveMotdMt, tomorrow_local
 from motw_agent.mt import MtError
@@ -96,3 +96,30 @@ def test_default_date_is_tomorrow_in_phoenix() -> None:
 
 def test_repr_never_shows_the_token() -> None:
     assert "tok" not in repr(LiveMotdMt("https://mt.test", token="tok"))
+
+
+async def test_leaderboards_read_with_limit_and_token() -> None:
+    body = leaderboards(board("ppg", [leader_row(10, 1, 2.5)]))
+
+    def handler(req):
+        assert req.url.path == "/api/leaderboards"
+        assert dict(req.url.params) == {"age_group": "U17", "league": "Homegrown", "limit": "50"}
+        assert req.headers["Authorization"] == "Bearer tok"
+        assert req.headers["X-MT-Client"] == "sb-agents"
+        return httpx.Response(200, json=body)
+
+    assert await client(handler).leaderboards("U17", "Homegrown") == body
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, json={"league": "Homegrown", "boards": [], "reason": "No games"}),
+        httpx.Response(200, json={"league": "Homegrown", "boards": None, "error": {"kind": "x"}}),
+        httpx.Response(400, json={"detail": "unknown league"}),
+        httpx.Response(503, json={"detail": "Leaderboards are unavailable right now"}),
+        httpx.Response(200, text="not json"),
+    ],
+)
+async def test_no_leaderboards_is_none_not_an_error(response) -> None:
+    assert await client(lambda req: response).leaderboards("U17", "Homegrown") is None

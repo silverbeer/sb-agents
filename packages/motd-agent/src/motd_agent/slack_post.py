@@ -1,13 +1,14 @@
 """The MOTD suggestion message: Block Kit for people, metadata for sb-support's approval.
 
 The metadata is the contract with sb-support (`sb_support/motd.py`), which reads it
-back instead of keeping state. Change it in both places (and bump `v`):
+back instead of keeping state. Change it in both places (and bump `v` when the change
+isn't backward compatible):
 
     metadata.event_type = "motd_suggestion"
     metadata.event_payload = {
       "v": 1, "tournament_id": 9, "date": "YYYY-MM-DD", "status": "open" | "picked" | "skipped",
       "slot": {"age_group": "U17", "age_group_id": 3, "stage": "showcase" | null,
-               "stage_label": "Showcase"},
+               "stage_label": "Showcase", "league": "Homegrown" | "Academy"},
       "candidates": [{"n": 1, "match_id": 4096, "label": "A vs B", "blurb": "...",
                       "reasons": [{"text": "...", "kind": "standings"}]}],
     }
@@ -15,12 +16,17 @@ back instead of keeping state. Change it in both places (and bump `v`):
 Block ids: `motd_draft_<n>`, `motd_actions` (the buttons; they stay after a pick, since
 picking another candidate just replaces the slot's pick), `motd_status`. Button action
 ids: `motd_pick_<n>` (value "n"), `motd_skip`.
+
+`slot.league` (SB-1934, optional: a reader defaults to Homegrown) names the ranking page
+linked from the message, `{MT_WEB_URL}/ranking?age=<age group>&league=<league>`.
 """
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime
 from typing import Any
+from urllib.parse import urlencode
 
 from motd_agent.mt import TZ
 from motd_agent.scoring import TIER_LABELS, Placement, Slot, SlotKey
@@ -33,6 +39,24 @@ CONTRACT_VERSION = 1
 TOP_N = 3
 MIN_CANDIDATES = 4  # fewer matches than this in a slot: not enough loaded to choose from
 HELP = "Approvers: click a button. Picking again replaces this slot's pick in MissingTable."
+DEFAULT_WEB_URL = "https://missingtable.com"
+DEFAULT_LEAGUE = "Homegrown"
+
+
+def ranking_link(age_group: str, league: str) -> str:
+    """MT's cross-conference ranking page for an age group and league (MT SB-1933)."""
+    base = (os.environ.get("MT_WEB_URL") or DEFAULT_WEB_URL).rstrip("/")
+    return f"{base}/ranking?{urlencode({'age': age_group, 'league': league})}"
+
+
+def slot_league(slot: Slot) -> str:
+    """The league of the slot's top candidate when both its placed teams share one;
+    Homegrown otherwise (mixed leagues, or nobody placed)."""
+    top = slot.ranked[0] if slot.ranked else None
+    leagues = (
+        {p.league for p in (top.home, top.away) if p is not None and p.league} if top else set()
+    )
+    return leagues.pop() if len(leagues) == 1 else DEFAULT_LEAGUE
 
 
 def day_label(day: date) -> str:
@@ -110,7 +134,11 @@ def actions_block(count: int) -> dict[str, Any]:
 
 
 def metadata(
-    tournament_id: int, day: date, key: SlotKey, picks: list[tuple[Pitch, Draft]]
+    tournament_id: int,
+    day: date,
+    key: SlotKey,
+    picks: list[tuple[Pitch, Draft]],
+    league: str = DEFAULT_LEAGUE,
 ) -> dict[str, Any]:
     return {
         "event_type": EVENT_TYPE,
@@ -119,7 +147,7 @@ def metadata(
             "tournament_id": tournament_id,
             "date": day.isoformat(),
             "status": "open",
-            "slot": key.as_dict(),
+            "slot": key.as_dict() | {"league": league},
             "candidates": [
                 {
                     "n": n,
@@ -139,6 +167,8 @@ def suggestion_message(
 ) -> dict[str, Any]:
     """kwargs for chat.postMessage (without `channel`)."""
     key = slot.key
+    league = slot_league(slot)
+    link = ranking_link(key.age_group, league)
     blocks: list[dict[str, Any]] = [
         {"type": "header", "text": {"type": "plain_text", "text": slot_title(key, day)}},
         {
@@ -157,6 +187,14 @@ def suggestion_message(
     for n, (p, w) in enumerate(written, 1):
         blocks += candidate_blocks(n, p, w)
     blocks.append(actions_block(len(written)))
+    blocks.append(
+        {
+            "type": "context",
+            "elements": [
+                {"type": "mrkdwn", "text": f"Data: cross-conference leaders → <{link}|Ranking>"}
+            ],
+        }
+    )
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": HELP}]})
     text = f"MOTD {slot_title(key, day)}: " + "; ".join(
         f"#{n} {p.match.label}" for n, (p, _) in enumerate(written, 1)
@@ -164,7 +202,7 @@ def suggestion_message(
     return {
         "text": text,
         "blocks": blocks,
-        "metadata": metadata(tournament_id, day, key, [(p, w.draft) for p, w in written]),
+        "metadata": metadata(tournament_id, day, key, [(p, w.draft) for p, w in written], league),
     }
 
 

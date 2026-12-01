@@ -143,7 +143,13 @@ class MotdSlack:
                 level="info",
                 title=f"{s.slot_label}: {c.label}",
                 body=c.blurb or "",
-                links=[(f"MT match {c.match_id}", self.api.match_link(c.match_id))],
+                links=[
+                    (f"MT match {c.match_id}", self.api.match_link(c.match_id)),
+                    (
+                        f"{s.slot.get('age_group', '?')} {s.league} ranking",
+                        self.api.ranking_link(str(s.slot.get("age_group", "")), s.league),
+                    ),
+                ],
             )
         except Exception:  # noqa: BLE001
             log.warning("sb-notify motd.picked failed", exc_info=True)

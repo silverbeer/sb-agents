@@ -13,6 +13,7 @@ import logging
 import os
 from dataclasses import dataclass, field, replace
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -23,6 +24,8 @@ CONTRACT_VERSION = 1
 DEFAULT_KIND = "storyline"
 REASON_MAX, BLURB_MAX, MAX_REASONS = 200, 280, 6
 DEFAULT_API_URL = "https://api.missingtable.com"
+DEFAULT_WEB_URL = "https://missingtable.com"
+DEFAULT_LEAGUE = "Homegrown"  # suggestions posted before SB-1934 carry no slot league
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,7 @@ class MotdCandidate:
 class MotdSuggestion:
     tournament_id: int
     date: str
-    slot: dict[str, Any]  # {age_group, age_group_id, stage, stage_label}
+    slot: dict[str, Any]  # {age_group, age_group_id, stage, stage_label, league?}
     candidates: tuple[MotdCandidate, ...]
     status: str = "open"  # open | picked | skipped
     extra: dict[str, Any] = field(default_factory=dict)  # picked, by, ...
@@ -66,6 +69,10 @@ class MotdSuggestion:
         """ "U17 · AD Cup" """
         stage = self.slot.get("stage_label") or self.slot.get("stage") or "(no stage)"
         return f"{self.slot.get('age_group', '?')} · {stage}"
+
+    @property
+    def league(self) -> str:
+        return str(self.slot.get("league") or DEFAULT_LEAGUE)
 
     def candidate(self, n: int) -> MotdCandidate | None:
         return next((c for c in self.candidates if c.n == n), None)
@@ -160,8 +167,10 @@ class MotdApi:
         base_url: str | None = None,
         token: str | None = None,
         http: httpx.AsyncClient | None = None,
+        web_url: str | None = None,
     ) -> None:
         self.base_url = (base_url or os.environ.get("MT_API_URL", DEFAULT_API_URL)).rstrip("/")
+        self.web_url = (web_url or os.environ.get("MT_WEB_URL") or DEFAULT_WEB_URL).rstrip("/")
         self._token = token if token is not None else os.environ.get("MT_MOTD_TOKEN", "")
         self._http = http
 
@@ -174,6 +183,10 @@ class MotdApi:
 
     def match_link(self, match_id: int) -> str:
         return f"{self.base_url}/api/matches/{match_id}"
+
+    def ranking_link(self, age_group: str, league: str) -> str:
+        """MT's cross-conference ranking page (MT SB-1933); same shape as motd-agent's."""
+        return f"{self.web_url}/ranking?{urlencode({'age': age_group, 'league': league})}"
 
     async def set_pick(self, s: MotdSuggestion, c: MotdCandidate) -> dict[str, Any]:
         if not self._token:

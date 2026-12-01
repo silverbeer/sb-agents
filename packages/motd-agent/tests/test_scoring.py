@@ -1,4 +1,4 @@
-from motd_fakes import match, place, row
+from motd_fakes import board, leader_row, leaderboards, match, place, row
 
 from motd_agent.scoring import (
     BOTH_PLACED,
@@ -6,6 +6,8 @@ from motd_agent.scoring import (
     HEADLINE_BOTH,
     OTHER,
     TOP3_VS_PLACED,
+    Leader,
+    apply_leaderboards,
     build_placements,
     rank_slots,
     score,
@@ -220,3 +222,30 @@ def test_lockdown_defense_must_concede_at_most_one_a_game() -> None:
     assert not any(x.best_defense for x in p.values())
     tight = [row(10, gf=3.0, ga=2.0), row(11, gf=2.0, ga=1.0)]
     assert build_placements(3, confs, {1: tight})[(3, 11)].best_defense
+
+
+def test_leaderboards_keep_each_placed_teams_best_top10_rank() -> None:
+    placed = {(3, t): place(t, 1, SE) for t in (10, 20, 30, 40, 50)}
+    placed[(3, 60)] = place(60, 1, SE, league="Academy")
+    body = leaderboards(
+        board("ppg", [leader_row(10, 4, 2.5), leader_row(20, 10, 2.1), leader_row(30, 11, 2.0)]),
+        board("ga_pg", [leader_row(10, 2, 0.5), leader_row(40, None, 0.2)]),  # 40: unranked
+        board("gd_pg", [leader_row(10, 2, 1.8)]),  # ties ga_pg's 2nd: ga_pg comes first
+        board("pts", [leader_row(50, 1, 40)]),  # totals are not cited
+        board("gf_pg", [leader_row(60, 1, 3.0), leader_row(99, 2, 2.9)]),  # other league; unplaced
+    )
+    out = apply_leaderboards(placed, 3, "U17", "Homegrown", body)
+    assert out[(3, 10)].leader == Leader("ga_pg", 2, 140, "U17", "Homegrown")
+    assert out[(3, 20)].leader == Leader("ppg", 10, 140, "U17", "Homegrown")  # 10th: in
+    assert out[(3, 30)].leader is None  # 11th: out
+    assert out[(3, 40)].leader is None and out[(3, 50)].leader is None
+    assert out[(3, 60)].leader is None and (3, 99) not in out
+
+
+def test_a_leaderboard_rank_never_lifts_a_match_out_of_its_tier() -> None:
+    lead = Leader("ppg", 1, 140, "U17", "Homegrown")
+    plain = score(match(1, 10, 20), place(10, 1, NE), place(20, 1, SE))
+    led = score(match(2, 30, 40), place(30, 1, NE, leader=lead), place(40, 1, SE, leader=lead))
+    lower = score(match(3, 50, 60), place(50, 4, NE, leader=lead), place(60, 4, SE, leader=lead))
+    assert order(plain, led) == [2, 1]  # a nudge within the tier
+    assert lower.tier < plain.tier and order(lower, plain) == [1, 3]

@@ -13,7 +13,8 @@ k3s CronJob (daily 18:00 Phoenix) ─► motd-agent suggest --tournament 9   (da
   1. GET /api/tournaments/9/matches?on_date=D   (all pages; cancelled/postponed dropped)
   2. GET /api/tournaments/9/motd?date=D          picked slots are left alone
   3. per age group: /filters → conferences, /api/table per conference,
-     /api/rankings per league (Power Rating; optional)
+     /api/rankings per league (Power Rating; optional),
+     /api/leaderboards per league a team is placed in (optional)
   4. per slot: < 4 matches → a "too few loaded" note; else top 3 → drafts → post
 sb-notify: exception → motd.run_failed (error, exit 1); matches but nothing posted →
   motd.no_candidates (warn). Never on --dry-run; a failing notify never fails the run.
@@ -39,8 +40,16 @@ Inside a tier: lower position sum (unplaced = 10) and lower relative position
 (position / table size); +Northeast bonus (a conference named Northeast or New England,
 either league, Pro Player Pathway included); stage bonus knockout > group > showcase
 (knockout = `stage_competition` or a round that isn't group/showcase); −penalty per team
-with < 4 games; + Power Rating (each team's rating normalised 0..1 in its run). Ties:
-higher combined PPG, then lower match id. Weights are named constants at the top.
+with < 4 games; + Power Rating (each team's rating normalised 0..1 in its run); +a small
+nudge per team in a leaderboard top 10 (below). Ties: higher combined PPG, then lower
+match id. Weights are named constants at the top.
+
+**Leaderboards** (`GET /api/leaderboards?age_group=&league=&limit=50`, SB-1934), once per
+age group and league a team is placed in: each placed team keeps its best top-10 rank on
+a per-match board (`ppg`, `gf_pg`, `ga_pg`, `gd_pg`; ties to that order), with the
+board's `ranked_count` as the "of N". No boards, an error or a malformed body → no
+leaderboard facts, never a failed run (logged). `LEADER_BONUS` (1.0 per team) is half a
+place in the position sum: far below a tier.
 
 **Power Rating** (`GET /api/rankings?age_group=&league=`), once per age group and league:
 no run (`teams: []`, the state for 2026-27 so far) or an error → tables only, no alert.
@@ -51,7 +60,10 @@ cited only when `publication.national` is true and both teams are `comparable_na
 
 Facts per match, each with an id the reasons cite: `xconf` (which conferences meet),
 `pos:<side>` ("Metropolitan Oval: 1st of 19 in Homegrown Northeast, 2.78 PPG over 9
-games"), `attack`/`defense`, `nat` (gated as above), `stage`, `form`. The blurb is
+games"), `attack`/`defense`, `lead` ("Metropolitan Oval: 2nd of 140 in U17 Homegrown
+for fewest conceded per match"; at most one per team, its best board), `nat` (gated as
+above), `stage`, `form`. Reasons follow that order, so in a headline match the title
+facts can crowd `lead` out of the 5. The blurb is
 "Northeast leader X meets Southeast #3 Y", or the attack/defense line; reasons are the
 fact texts (3-5). An unplaced team gets no position fact, so nothing about its rank can
 be said.
@@ -67,17 +79,22 @@ rule is not reused: it treats "Fest" and "Showcase" as qualification words.
 
 Header "U17 · Showcase — Wed Dec 2", "Top 3 from 141 Showcase matches at U17.", per
 candidate `motd_cand_<n>` + `motd_draft_<n>`, then `motd_actions`: `motd_pick_<n>`
-(value "n") and `motd_skip`.
+(value "n") and `motd_skip`, then "Data: cross-conference leaders → Ranking", a link to
+`{MT_WEB_URL}/ranking?age=<age group>&league=<league>` (MT SB-1933). The league is the
+top candidate's when both its placed teams share one, else Homegrown.
 
 ```json
 {"event_type": "motd_suggestion",
  "event_payload": {"v": 1, "tournament_id": 9, "date": "2026-12-02", "status": "open",
-   "slot": {"age_group": "U17", "age_group_id": 3, "stage": "showcase", "stage_label": "Showcase"},
+   "slot": {"age_group": "U17", "age_group_id": 3, "stage": "showcase", "stage_label": "Showcase",
+            "league": "Homegrown"},
    "candidates": [{"n": 1, "match_id": 4096, "label": "A vs B", "blurb": "...",
                    "reasons": [{"text": "...", "kind": "standings"}]}]}}
 ```
 
-Change it in both packages and bump `v`; `tests/test_motd_contract.py` holds them together.
+Change it in both packages and bump `v` when the change isn't backward compatible;
+`tests/test_motd_contract.py` holds them together. `slot.league` (SB-1934) was additive,
+so `v` stayed 1: sb-support reads a suggestion without it as Homegrown.
 
 ## Approval: sb-support (`motd.py`, `slack_motd.py`)
 
@@ -87,8 +104,8 @@ age_group_id, stage, blurb, reasons: [{text}]}`; the date/age group/stage are gu
 
 - ok → the message gets "✅ Picked #N (A vs B) by @user" (buttons stay: picking another
   candidate replaces the slot's pick, no confirmation), a thread reply, and sb-notify
-  `motd.picked` (title "U17 · AD Cup: A vs B", the blurb, a link). A notify failure is
-  logged only.
+  `motd.picked` (title "U17 · AD Cup: A vs B", the blurb, links to the match and the
+  slot's ranking page). A notify failure is logged only.
 - 400 → a thread reply: the suggestion is stale, with MT's reason. Nothing written, no
   retry, the message stays open.
 - other errors → the generic "Couldn't save the pick" ephemeral; details in the log.
@@ -110,6 +127,7 @@ op run --env-file=.env.op --env-file=.env.motd.op -- \
 | `MOTD_ACTIVE_FROM` / `MOTD_ACTIVE_TO` | in the CronJob: `2026-12-01` / `2026-12-12` |
 | `SB_NOTIFY_CONFIG` | `/etc/sb-notify/config.toml` from the optional ConfigMap `sb-notify` (key `config.toml`); webhook env vars it names from the optional Secret `sb-notify`. Missing → notify logs and drops |
 | `MT_API_URL` | optional, default `https://api.missingtable.com` |
+| `MT_WEB_URL` | optional, default `https://missingtable.com` (the ranking link; both packages) |
 
 ```bash
 kubectl --context rancher-desktop -n sb-agents create configmap motd-agent \

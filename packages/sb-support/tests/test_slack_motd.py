@@ -112,7 +112,7 @@ class Notes:
 
 def motd(mt: Mt, notes: Notes | None = None, token: str = "motd-tok") -> MotdSlack:
     http = httpx.AsyncClient(transport=httpx.MockTransport(mt))
-    api = MotdApi("https://mt.test", token=token, http=http)
+    api = MotdApi("https://mt.test", token=token, http=http, web_url="https://web.test")
     return MotdSlack(MotdConfig(frozenset({APPROVER})), api, notify=notes or Notes())
 
 
@@ -162,7 +162,30 @@ async def test_approve_posts_the_pick_with_guards_and_token() -> None:
     assert (n["source"], n["kind"], n["level"]) == ("motd-agent", "motd.picked", "info")
     assert n["title"] == "U17 · AD Cup: Almaden FC vs Forward Madison FC"
     assert n["body"] == "Blurb 1"
-    assert n["links"] == [("MT match 4096", "https://mt.test/api/matches/4096")]
+    assert n["links"] == [
+        ("MT match 4096", "https://mt.test/api/matches/4096"),
+        ("U17 Homegrown ranking", "https://web.test/ranking?age=U17&league=Homegrown"),
+    ]
+
+
+async def test_the_announcement_links_the_slots_league_ranking() -> None:
+    mt, notes = Mt(), Notes()
+    slack = FakeSlack(suggestion({**SLOT, "league": "Academy"}))
+    await motd(mt, notes).on_action(click("motd_pick_1"), slack)
+    [n] = notes.sent
+    assert n["links"][1] == (
+        "U17 Academy ranking",
+        "https://web.test/ranking?age=U17&league=Academy",
+    )
+
+
+def test_the_web_url_comes_from_mt_web_url(monkeypatch) -> None:
+    monkeypatch.setenv("MT_WEB_URL", "https://staging.mt.test/")
+    assert MotdApi("https://api.test", token="t").ranking_link("U19", "Homegrown") == (
+        "https://staging.mt.test/ranking?age=U19&league=Homegrown"
+    )
+    monkeypatch.delenv("MT_WEB_URL")
+    assert MotdApi("https://api.test", token="t").web_url == "https://missingtable.com"
 
 
 async def test_an_unstaged_slot_sends_no_stage_guard() -> None:
