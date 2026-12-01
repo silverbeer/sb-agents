@@ -40,10 +40,13 @@ def test_attack_vs_defense_cites_its_numbers() -> None:
     )
     d = draft_for(p)
     assert d.blurb == (
-        "Showcase MOTD: Team 10, conference-best attack (2.33 goals per game, Northeast), "
-        "meets Team 20, conference-best defense (0.44 conceded per game, Southeast)"
+        "Showcase MOTD: Northeast's top attack, Team 10, meets Southeast's lockdown defense, "
+        "Team 20"
     )
-    assert any("conference-best attack" in r.text for r in d.reasons)
+    texts = [r.text for r in d.reasons]
+    assert "Team 10: most goals in the Northeast, 2.33 per game over 9 games" in texts
+    assert "Team 20: fewest conceded in the Southeast, 0.44 per game over 9 games" in texts
+    assert not any("lockdown" in t or "top attack" in t for t in texts)
     assert check_draft(p, d) == []
 
 
