@@ -57,10 +57,20 @@ spec:
         - secretRef: {name: sb-support}
         # MOTW approval (SB-1546): picks channel + approvers, shared with motw-agent.
         - configMapRef: {name: motw-agent, optional: true}
+        # MOTD approval (SB-1928): MOTD_APPROVERS (falls back to MOTW_APPROVERS).
+        - configMapRef: {name: motd-agent, optional: true}
+        # sb-notify destinations (webhook env vars named by its config); motd.picked alerts.
+        - secretRef: {name: sb-notify, optional: true}
         env:
         # Write token for MOTW picks; absent until k3s/motw-token.sh finds it in 1Password.
         - name: MT_MOTW_TOKEN
           valueFrom: {secretKeyRef: {name: motw-writer, key: MT_MOTW_TOKEN, optional: true}}
+        # Write token for MOTD picks; absent until k3s/motd-token.sh finds it in 1Password.
+        - name: MT_MOTD_TOKEN
+          valueFrom: {secretKeyRef: {name: motd-writer, key: MT_MOTD_TOKEN, optional: true}}
+        # Without the ConfigMap the file is missing and notify() logs and drops; never fatal.
+        - {name: SB_NOTIFY_CONFIG, value: /etc/sb-notify/config.toml}
+        - {name: SB_NOTIFY_STATE, value: /data/sb-notify-state.db}
         - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://host.lima.internal:4318"}
         - {name: SB_ENV, value: homelab}
         - {name: SB_OBS_CAPTURE_CONTENT, value: "1"}
@@ -69,12 +79,15 @@ spec:
         - {name: SB_SUPPORT_DB, value: /data/sb-support.db}
         volumeMounts:
         - {name: data, mountPath: /data}
+        - {name: sb-notify, mountPath: /etc/sb-notify, readOnly: true}
         resources:
           requests: {cpu: 50m, memory: 192Mi}
           limits: {memory: 768Mi}
       volumes:
       - name: data
         persistentVolumeClaim: {claimName: sb-support-data}
+      - name: sb-notify
+        configMap: {name: sb-notify, optional: true}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

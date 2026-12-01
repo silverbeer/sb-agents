@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.27",
     "starlette>=0.40",
     "uvicorn>=0.30",
+    "sb-notify>=0.2.0",  # motd.picked (SB-1928)
 ]
 
 [project.scripts]
@@ -22,6 +23,7 @@ sb-support-eval = "sb_support.evals:main"
 [tool.uv.sources]
 sb-models = { workspace = true }
 sb-obs = { workspace = true }
+sb-notify = { git = "https://github.com/silverbeer/sb-notify", tag = "v0.2.0" }
 
 [build-system]
 requires = ["hatchling"]

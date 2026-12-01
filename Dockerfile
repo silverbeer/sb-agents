@@ -5,6 +5,9 @@
 FROM ghcr.io/astral-sh/uv:0.9.5 AS uv
 
 FROM python:3.14.0-slim-bookworm AS build
+# git: uv fetches git-sourced dependencies (sb-notify) with it.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/app/.venv

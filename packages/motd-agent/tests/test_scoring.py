@@ -1,0 +1,203 @@
+from motd_fakes import match, place, row
+
+from motd_agent.scoring import (
+    BOTH_PLACED,
+    HEADLINE,
+    HEADLINE_BOTH,
+    OTHER,
+    TOP3_VS_PLACED,
+    build_placements,
+    rank_slots,
+    score,
+    stage_kind,
+)
+
+NE, SE = "Northeast", "Southeast"
+
+
+def order(*scored):
+    return [s.match.id for s in sorted(scored, key=lambda s: s.sort_key)]
+
+
+def test_top3_vs_top3_cross_conference_is_the_headline() -> None:
+    cross = score(match(1, 10, 20), place(10, 2, "Mid-America"), place(20, 3, SE))
+    same = score(match(2, 30, 40), place(30, 1, SE), place(40, 2, SE))  # same-conference clash
+    unplaced = score(match(3, 50, 60), None, None)
+    assert (cross.tier, same.tier, unplaced.tier) == (HEADLINE, BOTH_PLACED, OTHER)
+    assert order(unplaced, same, cross) == [1, 2, 3]
+
+
+def test_same_conference_name_in_another_league_is_another_conference() -> None:
+    s = score(match(1, 10, 20), place(10, 1, NE), place(20, 1, NE, league="Academy"))
+    assert s.tier == HEADLINE
+
+
+def test_tiers_dominate_everything_inside_a_tier() -> None:
+    # One top-3 team vs a placed team elsewhere, in a knockout with Northeast involved...
+    one = score(
+        match(1, 10, 20, stage="ad_cup", label="AD Cup", competition=True, round_="final"),
+        place(10, 1, NE),
+        place(20, 9, SE),
+    )
+    # ...still loses to a showcase top-3 clash between two low-sample teams.
+    clash = score(match(2, 30, 40), place(30, 3, "Frontier", played=2), place(40, 3, SE, played=2))
+    assert (one.tier, clash.tier) == (TOP3_VS_PLACED, HEADLINE)
+    assert order(one, clash) == [2, 1]
+
+
+def test_lower_position_sum_wins_within_a_tier() -> None:
+    a = score(match(1, 10, 20), place(10, 1, "Frontier"), place(20, 2, SE))
+    b = score(match(2, 30, 40), place(30, 3, "Frontier"), place(40, 3, SE))
+    assert order(b, a) == [1, 2]
+
+
+def test_northeast_involvement_is_a_bonus() -> None:
+    plain = score(match(1, 10, 20), place(10, 2, "Frontier"), place(20, 2, SE))
+    ne = score(match(2, 30, 40), place(30, 2, "New England"), place(40, 2, SE))
+    pathway = score(
+        match(3, 50, 60),
+        place(50, 2, "Northeast (Pro Player Pathway)", league="Academy"),
+        place(60, 2, SE),
+    )
+    assert ne.score > plain.score and pathway.score > plain.score
+    assert order(plain, ne) == [2, 1]
+
+
+def test_low_sample_is_penalised() -> None:
+    full = score(match(1, 10, 20), place(10, 2, "Frontier"), place(20, 2, SE))
+    early = score(match(2, 30, 40), place(30, 2, "Frontier", played=3), place(40, 2, SE))
+    assert early.score < full.score
+
+
+def test_ties_break_on_combined_ppg_then_match_id() -> None:
+    lo = score(match(5, 10, 20), place(10, 1, "Frontier", ppg=2.0), place(20, 1, SE, ppg=2.0))
+    hi = score(match(9, 30, 40), place(30, 1, "Frontier", ppg=2.5), place(40, 1, SE, ppg=2.0))
+    twin = score(match(4, 50, 60), place(50, 1, "Frontier", ppg=2.0), place(60, 1, SE, ppg=2.0))
+    assert lo.score == hi.score == twin.score
+    assert order(lo, hi, twin) == [9, 4, 5]
+
+
+def test_stage_kinds() -> None:
+    assert stage_kind(match(1, 1, 2)) == "showcase"
+    assert stage_kind(
+        match(1, 1, 2, stage="ad_cup", label="AD Cup", competition=True, round_="group_stage")
+    ) == ("knockout")
+    assert (
+        stage_kind(match(1, 1, 2, stage="group_stage", label="Group Stage", round_="group_stage"))
+        == "group"
+    )
+    assert (
+        stage_kind(
+            match(1, 1, 2, stage="quarterfinal", label="Quarterfinal", round_="quarterfinal")
+        )
+        == "knockout"
+    )
+
+
+def test_knockout_beats_group_beats_showcase_within_a_tier() -> None:
+    p = (place(10, 2, "Frontier"), place(20, 2, SE))
+    ko = score(match(1, 10, 20, stage="semifinal", label="Semifinal", round_="semifinal"), *p)
+    grp = score(match(2, 10, 20, stage="group_stage", label="Group", round_="group_stage"), *p)
+    show = score(match(3, 10, 20), *p)
+    assert ko.score > grp.score > show.score
+
+
+# --- attack vs defense ---------------------------------------------------------------
+
+
+def test_best_attack_vs_best_defense_of_another_conference_is_a_headline() -> None:
+    att = place(10, 6, NE, best_attack=True, gf_pm=2.33)
+    dfn = place(20, 7, SE, best_defense=True, ga_pm=0.44)
+    avd = score(match(1, 10, 20), att, dfn)
+    clash = score(match(2, 30, 40), place(30, 1, "Frontier"), place(40, 1, SE))
+    both = score(
+        match(3, 50, 60),
+        place(50, 3, NE, best_attack=True),
+        place(60, 3, SE, best_defense=True),
+    )
+    assert (avd.tier, clash.tier, both.tier) == (HEADLINE, HEADLINE, HEADLINE_BOTH)
+    assert order(avd, clash, both)[0] == 3
+
+
+def test_attack_vs_defense_in_one_conference_is_not_a_headline() -> None:
+    s = score(
+        match(1, 10, 20),
+        place(10, 6, NE, best_attack=True),
+        place(20, 7, NE, best_defense=True),
+    )
+    assert s.tier == BOTH_PLACED
+
+
+def test_titles_come_from_the_table_with_ties_and_a_sample_floor() -> None:
+    confs = [{"id": 1, "name": NE, "league": "Homegrown"}]
+    rows = [
+        row(10, gf=3.0, ga=1.0),
+        row(11, gf=3.0, ga=0.5),  # ties for attack, best defense
+        row(12, played=3, gf=9.0, ga=0.0),  # too few games for either title
+    ]
+    p = build_placements(3, confs, {1: rows})
+    assert [p[(3, t)].best_attack for t in (10, 11, 12)] == [True, True, False]
+    assert [p[(3, t)].best_defense for t in (10, 11, 12)] == [False, True, False]
+    assert p[(3, 12)].position == 3 and p[(3, 12)].table_size == 3
+
+
+# --- Power Rating -------------------------------------------------------------------
+
+
+def _confs():
+    return [
+        {"id": 1, "name": NE, "league": "Homegrown"},
+        {"id": 2, "name": SE, "league": "Homegrown"},
+    ]
+
+
+def _tables():
+    return {1: [row(10), row(11), row(12), row(13)], 2: [row(20), row(21), row(22), row(23)]}
+
+
+def test_no_rating_run_scores_from_the_tables() -> None:
+    p = build_placements(3, _confs(), _tables(), {"Homegrown": None})
+    assert p[(3, 13)].position == 4 and p[(3, 13)].position_source == "table"
+    assert p[(3, 13)].rating_norm is None
+
+
+def run(teams, national=False):
+    return {"publication": {"national": national}, "teams": teams}
+
+
+def rated(team_id, conf, conf_rank, rating, **kw):
+    return {
+        "team_id": team_id,
+        "team": f"Team {team_id}",
+        "conference": conf,
+        "conference_rank": conf_rank,
+        "rating": rating,
+        "mp": 8,
+    } | kw
+
+
+def test_conference_rank_from_the_rating_wins_over_the_table() -> None:
+    r = run([rated(13, NE, 1, 1700), rated(10, NE, 4, 1500)])
+    p = build_placements(3, _confs(), _tables(), {"Homegrown": r})
+    assert (p[(3, 13)].position, p[(3, 13)].position_source) == (1, "rating")
+    assert p[(3, 10)].position == 4
+    assert p[(3, 13)].rating_norm == 1.0 and p[(3, 10)].rating_norm == 0.0
+
+
+def test_a_rated_run_changes_the_order() -> None:
+    def ranked(rankings):
+        placements = build_placements(3, _confs(), _tables(), rankings)
+        [slot] = rank_slots([match(1, 10, 22), match(2, 12, 20)], placements)
+        return [s.match.id for s in slot.ranked]
+
+    # Tables only: 1st vs 3rd (match 1) beats 3rd vs 1st only on match id; same score.
+    assert ranked({}) == [1, 2]
+    r = run(
+        [
+            rated(12, NE, 3, 1800),
+            rated(20, SE, 1, 1750),
+            rated(10, NE, 1, 1400),
+            rated(22, SE, 3, 1400),
+        ]
+    )
+    assert ranked({"Homegrown": r}) == [2, 1]
