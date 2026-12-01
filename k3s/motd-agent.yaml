@@ -1,0 +1,62 @@
+# Fest Match of the Day (SB-1928): daily 18:00 Phoenix, tomorrow's suggestions per slot
+# (age group + stage) to #mt-admin-picks. A no-op outside MOTD_ACTIVE_FROM..MOTD_ACTIVE_TO
+# and on days with no matches.
+# Applied by k3s/deploy.sh only once the ConfigMap motd-agent exists (channel + approvers):
+#   kubectl --context rancher-desktop -n sb-agents create configmap motd-agent \
+#     --from-literal=MOTD_SLACK_CHANNEL=C0... --from-literal=MOTD_APPROVERS=U0...
+# Secrets: motw-agent (SLACK_BOT_TOKEN, from k3s/provision-secret.sh), motd-writer
+# (MT_MOTD_TOKEN, from k3s/motd-token.sh). Alerts: optional ConfigMap + Secret sb-notify.
+# docs/notes/motd-agent.md
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: motd-agent-suggest
+  namespace: sb-agents
+  labels: {app: motd-agent}
+spec:
+  schedule: "0 18 * * *"  # daily 18:00, for tomorrow
+  timeZone: America/Phoenix
+  # The mini sleeps: a run missed by up to 6h still fires on wake.
+  startingDeadlineSeconds: 21600
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0  # a retry would post twice; a failure is an sb-notify alert + logs
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels: {app: motd-agent}
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          hostAliases:
+          - ip: 192.168.5.2
+            hostnames: [host.lima.internal]
+          containers:
+          - name: motd-agent
+            image: sb-agents:IMAGE_TAG
+            imagePullPolicy: Never
+            command: [motd-agent, suggest, --tournament, "9"]
+            envFrom:
+            - secretRef: {name: motw-agent}
+            - secretRef: {name: motd-writer}
+            - configMapRef: {name: motd-agent}
+            - secretRef: {name: sb-notify, optional: true}
+            env:
+            - {name: MOTD_ACTIVE_FROM, value: "2026-12-01"}
+            - {name: MOTD_ACTIVE_TO, value: "2026-12-12"}
+            # Without the ConfigMap the file is missing and notify() logs and drops.
+            - {name: SB_NOTIFY_CONFIG, value: /etc/sb-notify/config.toml}
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://host.lima.internal:4318"}
+            - {name: SB_ENV, value: homelab}
+            volumeMounts:
+            - {name: sb-notify, mountPath: /etc/sb-notify, readOnly: true}
+            resources:
+              requests: {cpu: 50m, memory: 128Mi}
+              limits: {memory: 512Mi}
+          volumes:
+          - name: sb-notify
+            configMap: {name: sb-notify, optional: true}

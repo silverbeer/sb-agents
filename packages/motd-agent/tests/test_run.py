@@ -1,0 +1,181 @@
+import json
+from datetime import date
+from unittest.mock import AsyncMock, MagicMock
+
+from motd_fakes import DAY, FakeMt, match, row
+
+from motd_agent.run import is_picked, run, suggest_day
+from motd_agent.scoring import SlotKey
+from motd_agent.slack_post import EVENT_TYPE
+from motw_agent.mt import MtError
+from motw_agent.run import Out
+
+U19 = (4, "U19")
+AD = {"stage": "ad_cup", "label": "AD Cup", "competition": True, "round_": "group_stage"}
+
+
+def conferences():
+    return [
+        {"id": 1, "name": "Northeast", "league": "Homegrown"},
+        {"id": 2, "name": "Southeast", "league": "Homegrown"},
+    ]
+
+
+def tables():
+    return {1: [row(t) for t in (10, 11, 12, 13, 14)], 2: [row(t) for t in (20, 21, 22, 23, 24)]}
+
+
+def day_matches():
+    return [
+        # U17 Showcase: 5 matches; 10 vs 20 is 1st vs 1st across conferences.
+        match(101, 14, 24),
+        match(102, 10, 20),
+        match(103, 11, 12),  # same conference
+        match(104, 13, 99),  # 99 is in no table
+        match(105, 21, 22),
+        # U17 AD Cup: 4 matches, already picked.
+        *(match(200 + i, 10 + i, 20 + i, **AD) for i in range(4)),
+        # U19 Showcase: only 2 loaded.
+        match(301, 10, 20, age=U19),
+        match(302, 11, 21, age=U19),
+    ]
+
+
+def picked_ad_cup():
+    return [{"age_group": "U17", "age_group_id": 3, "stage": "ad_cup", "match": {"id": 200}}]
+
+
+def slack():
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock(return_value={"ok": True, "ts": "999.1"})
+    return client
+
+
+class Notes:
+    def __init__(self, fail: bool = False) -> None:
+        self.sent: list[dict] = []
+        self.fail = fail
+
+    def __call__(self, **fields):
+        self.sent.append(fields)
+        if self.fail:
+            raise RuntimeError("webhook down")
+
+
+async def test_one_message_per_slot_skipping_picked_and_noting_too_few() -> None:
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup())
+    out = Out(slack(), "C_PICKS")
+    outcomes = await suggest_day(9, DAY, mt, out)
+
+    assert {(k.age_group, k.stage): o for k, o in outcomes.items()} == {
+        ("U17", "ad_cup"): "already_picked",
+        ("U17", "showcase"): "posted",
+        ("U19", "showcase"): "too_few_loaded",
+    }
+    suggestion, note = out.sent
+    assert "U19 · Showcase — Wed Dec 2: only 2 matches loaded (need 4)" in note["text"]
+    assert "blocks" not in note and "metadata" not in note
+
+    blocks = suggestion["blocks"]
+    assert blocks[0]["text"]["text"] == "U17 · Showcase — Wed Dec 2"
+    assert blocks[1]["elements"][0]["text"] == "Top 3 from 5 Showcase matches at U17."
+    actions = next(b for b in blocks if b.get("block_id") == "motd_actions")
+    assert [(e["action_id"], e["value"]) for e in actions["elements"]] == [
+        ("motd_pick_1", "1"),
+        ("motd_pick_2", "2"),
+        ("motd_pick_3", "3"),
+        ("motd_skip", "skip"),
+    ]
+    meta = suggestion["metadata"]
+    assert meta["event_type"] == EVENT_TYPE
+    p = meta["event_payload"]
+    assert (p["v"], p["tournament_id"], p["date"], p["status"]) == (1, 9, "2026-12-02", "open")
+    assert p["slot"] == {
+        "age_group": "U17",
+        "age_group_id": 3,
+        "stage": "showcase",
+        "stage_label": "Showcase",
+    }
+    assert p["candidates"][0]["match_id"] == 102  # the cross-conference 1st vs 1st
+    assert p["candidates"][0]["label"] == "Team 10 vs Team 20"
+    assert all(r.keys() == {"text", "kind"} for c in p["candidates"] for r in c["reasons"])
+
+
+async def test_power_rating_is_read_once_per_age_group_and_league() -> None:
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup())
+    await suggest_day(9, DAY, mt, Out(slack(), "C"))
+    assert [c for c in mt.calls if c[0] == "rankings"] == [
+        ("rankings", "U17", "Homegrown"),
+        ("rankings", "U19", "Homegrown"),
+    ]
+
+
+def test_unstaged_slot_matches_a_pick_with_no_stage() -> None:
+    key = SlotKey(3, "U17", None, "(no stage)")
+    assert is_picked(key, [{"age_group_id": 3, "stage": None}])
+    assert is_picked(key, [{"age_group": "U17", "stage": ""}])
+    assert not is_picked(key, [{"age_group_id": 3, "stage": "showcase"}])
+
+
+async def test_dry_run_prints_json_and_never_notifies(capsys) -> None:
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup())
+    notes = Notes()
+    client = slack()
+    code = await run(9, DAY, mt, Out(None, "C", dry_run=True), notify=notes, dry_run=True)
+    assert code == 0 and not notes.sent and not client.chat_postMessage.await_count
+    out = capsys.readouterr().out
+    first = json.loads(out[: out.index("\n}\n") + 2])
+    assert first["metadata"]["event_payload"]["slot"]["stage"] == "showcase"
+
+
+async def test_a_failed_run_alerts_and_exits_1() -> None:
+    notes = Notes()
+    mt = FakeMt(MtError("GET /api/tournaments/9/matches: HTTP 502"))
+    out = Out(slack(), "C")
+    assert await run(9, DAY, mt, out, notify=notes) == 1
+    [n] = notes.sent
+    assert (n["source"], n["kind"], n["level"]) == ("motd-agent", "motd.run_failed", "error")
+    assert "2026-12-02" in n["title"] and "502" in n["body"]
+    assert not out.sent
+
+
+async def test_a_failing_notify_never_raises() -> None:
+    notes = Notes(fail=True)
+    mt = FakeMt(RuntimeError("boom"))
+    assert await run(9, DAY, mt, Out(slack(), "C"), notify=notes) == 1
+    assert len(notes.sent) == 1
+
+
+async def test_matches_but_nothing_posted_warns() -> None:
+    notes = Notes()
+    mt = FakeMt([match(301, 10, 20, age=U19)], conferences(), tables())
+    assert await run(9, DAY, mt, Out(slack(), "C"), notify=notes) == 0
+    [n] = notes.sent
+    assert (n["kind"], n["level"]) == ("motd.no_candidates", "warn")
+    assert "1 too_few_loaded" in n["body"]
+
+
+async def test_a_posted_day_sends_no_alert() -> None:
+    notes = Notes()
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup())
+    assert await run(9, DAY, mt, Out(slack(), "C"), notify=notes) == 0
+    assert not notes.sent
+
+
+async def test_no_matches_is_a_quiet_no_op() -> None:
+    notes = Notes()
+    out = Out(slack(), "C")
+    mt = FakeMt([])
+    assert await run(9, DAY, mt, out, notify=notes) == 0
+    assert not out.sent and not notes.sent
+    assert [c[0] for c in mt.calls] == ["matches"]
+
+
+async def test_outside_the_active_window_does_nothing() -> None:
+    notes = Notes()
+    mt = FakeMt(day_matches())
+    after = dict(active_from=date(2026, 12, 1), active_to=date(2026, 12, 1))
+    assert await run(9, DAY, mt, Out(slack(), "C"), notify=notes, **after) == 0
+    assert not mt.calls and not notes.sent
+    inside = dict(active_from=date(2026, 12, 1), active_to=date(2026, 12, 12))
+    assert await run(9, DAY, FakeMt([]), Out(slack(), "C"), notify=notes, **inside) == 0

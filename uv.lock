@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "adk-docs-client",
     "docs-agent",
+    "motd-agent",
     "motw-agent",
     "mt-agent",
     "sb-agents",
@@ -1159,6 +1160,27 @@ wheels = [
 ]
 
 [[package]]
+name = "motd-agent"
+version = "0.1.0"
+source = { editable = "packages/motd-agent" }
+dependencies = [
+    { name = "httpx" },
+    { name = "motw-agent" },
+    { name = "sb-notify" },
+    { name = "sb-obs" },
+    { name = "slack-sdk" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "motw-agent", editable = "packages/motw-agent" },
+    { name = "sb-notify", git = "https://github.com/silverbeer/sb-notify?tag=v0.2.0" },
+    { name = "sb-obs", editable = "packages/sb-obs" },
+    { name = "slack-sdk", specifier = ">=3.33" },
+]
+
+[[package]]
 name = "motw-agent"
 version = "0.1.0"
 source = { editable = "packages/motw-agent" }
@@ -2231,6 +2253,15 @@ version = "0.1.0"
 source = { editable = "packages/sb-models" }
 
 [[package]]
+name = "sb-notify"
+version = "0.2.0"
+source = { git = "https://github.com/silverbeer/sb-notify?tag=v0.2.0#96a1a5f3ff38f7eab4bc6c24e69a92e2fc84ee3f" }
+dependencies = [
+    { name = "httpx" },
+    { name = "tzdata" },
+]
+
+[[package]]
 name = "sb-obs"
 version = "0.1.0"
 source = { editable = "packages/sb-obs" }
@@ -2277,6 +2308,7 @@ dependencies = [
     { name = "httpx" },
     { name = "pydantic-ai-slim", extra = ["anthropic"] },
     { name = "sb-models" },
+    { name = "sb-notify" },
     { name = "sb-obs" },
     { name = "slack-bolt" },
     { name = "starlette" },
@@ -2289,6 +2321,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "pydantic-ai-slim", extras = ["anthropic"], specifier = ">=2.64" },
     { name = "sb-models", editable = "packages/sb-models" },
+    { name = "sb-notify", git = "https://github.com/silverbeer/sb-notify?tag=v0.2.0" },
     { name = "sb-obs", editable = "packages/sb-obs" },
     { name = "slack-bolt", specifier = ">=1.30" },
     { name = "starlette", specifier = ">=0.40" },
@@ -2434,6 +2467,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a3/26/b09b8010994eccc3c09092e6b34058f36a460eea2d4c3e8b910c695975a0/typing_inspection-0.4.4.tar.gz", hash = "sha256:547274fa6b0a561ccf549cc9524b999a578e737d015d8709d021f9d0d13bea47", size = 76928, upload-time = "2026-08-12T12:37:25.997Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/67/81/4add07e5172b7ac40d8ed5ff580409a7801a4fe26d529bdd915401dabfbe/typing_inspection-0.4.4-py3-none-any.whl", hash = "sha256:65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147", size = 14750, upload-time = "2026-08-12T12:37:24.648Z" },
+]
+
+[[package]]
+name = "tzdata"
+version = "2026.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/29/6a1391d31cd00ff9e927215a224a880e1e84e826b64ba80a499e51c074d8/tzdata-2026.6.tar.gz", hash = "sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d", size = 201017, upload-time = "2026-10-28T09:57:09.137Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl", hash = "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec", size = 348210, upload-time = "2026-10-28T09:57:07.276Z" },
 ]
 
 [[package]]
