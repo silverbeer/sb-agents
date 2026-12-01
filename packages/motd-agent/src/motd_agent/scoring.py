@@ -123,15 +123,30 @@ def _form(value: Any) -> tuple[str, ...]:
     return ()
 
 
+# A title only means something once most of the table has played: Florida U17 had 3 of 13
+# teams on 4+ games, and its "best" defense conceded 2.0 a game.
+MIN_TITLE_SHARE = 0.5
+# "Lockdown defense" must actually be stingy, whatever the rest of the table did.
+LOCKDOWN_MAX_GA = 1.0
+
+
 def _titles(rows: list[dict[str, Any]]) -> tuple[set[int], set[int]]:
-    """Team ids of the table's best attack and best defense (ties: all of them)."""
+    """Team ids of the table's top attack and lockdown defense (ties: all of them).
+
+    Neither title when fewer than half the table has MIN_TITLE_GAMES; no lockdown
+    defense when the stingiest team still concedes more than LOCKDOWN_MAX_GA a game.
+    """
     eligible = [r for r in rows if int(r.get("played") or 0) >= MIN_TITLE_GAMES]
+    if not rows or len(eligible) < MIN_TITLE_SHARE * len(rows):
+        return set(), set()
     attack = [(r, _num(r.get("gf_per_match"))) for r in eligible]
     attack = [(r, v) for r, v in attack if v is not None]
     defense = [(r, _num(r.get("ga_per_match"))) for r in eligible]
     defense = [(r, v) for r, v in defense if v is not None]
     best_a = max((v for _, v in attack), default=None)
     best_d = min((v for _, v in defense), default=None)
+    if best_d is not None and best_d > LOCKDOWN_MAX_GA:
+        best_d = None
     return (
         {int(r["team_id"]) for r, v in attack if v == best_a},
         {int(r["team_id"]) for r, v in defense if v == best_d},

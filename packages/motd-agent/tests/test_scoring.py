@@ -201,3 +201,22 @@ def test_a_rated_run_changes_the_order() -> None:
         ]
     )
     assert ranked({"Homegrown": r}) == [2, 1]
+
+
+def test_no_titles_until_half_the_table_has_played_enough() -> None:
+    # Florida U17 on 2026-12-01: 3 of 13 teams on 4+ games.
+    confs = [{"id": 1, "name": "Florida", "league": "Homegrown"}]
+    rows = [row(10 + i, gf=2.0, ga=0.5) for i in range(3)]
+    rows += [row(20 + i, played=2, gf=1.0, ga=1.0) for i in range(10)]
+    p = build_placements(3, confs, {1: rows})
+    assert not any(x.best_attack or x.best_defense for x in p.values())
+
+
+def test_lockdown_defense_must_concede_at_most_one_a_game() -> None:
+    confs = [{"id": 1, "name": NE, "league": "Homegrown"}]
+    leaky = [row(10, gf=3.0, ga=2.0), row(11, gf=2.0, ga=1.5)]
+    p = build_placements(3, confs, {1: leaky})
+    assert p[(3, 10)].best_attack  # the attack title still stands
+    assert not any(x.best_defense for x in p.values())
+    tight = [row(10, gf=3.0, ga=2.0), row(11, gf=2.0, ga=1.0)]
+    assert build_placements(3, confs, {1: tight})[(3, 11)].best_defense

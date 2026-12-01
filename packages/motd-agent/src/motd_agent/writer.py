@@ -153,16 +153,16 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
             add(
                 f"attack:{side}",
                 "standings",
-                f"{p.team}: conference-best attack {in_conference(p, other)}, "
-                f"{_f(p.gf_pm)} goals per game over {p.played} games",
+                f"{p.team}: most goals {in_conference(p, other)}, "
+                f"{_f(p.gf_pm)} per game over {p.played} games",
                 p.team_id,
             )
         if p.best_defense and p.ga_pm is not None:
             add(
                 f"defense:{side}",
                 "standings",
-                f"{p.team}: conference-best defense {in_conference(p, other)}, "
-                f"{_f(p.ga_pm)} conceded per game over {p.played} games",
+                f"{p.team}: fewest conceded {in_conference(p, other)}, "
+                f"{_f(p.ga_pm)} per game over {p.played} games",
                 p.team_id,
             )
         if nat and p.national_rank is not None:
@@ -204,10 +204,10 @@ def blurb_for(s: Scored) -> str:
         assert h is not None and a is not None
         att, dfn = (h, a) if h.best_attack and a.best_defense else (a, h)
         assert att.gf_pm is not None and dfn.ga_pm is not None
+        # The labels live here only; the reasons state the numbers behind them.
         text = (
-            f"{att.team}, conference-best attack ({_f(att.gf_pm)} goals per game, "
-            f"{short_conference(att, dfn)}), meets {dfn.team}, conference-best defense "
-            f"({_f(dfn.ga_pm)} conceded per game, {short_conference(dfn, att)})"
+            f"{short_conference(att, dfn)}'s top attack, {att.team}, meets "
+            f"{short_conference(dfn, att)}'s lockdown defense, {dfn.team}"
         )
         if len(blurb_prefix(m) + text) <= BLURB_MAX:
             return blurb_prefix(m) + text
