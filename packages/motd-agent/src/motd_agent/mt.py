@@ -1,5 +1,5 @@
 """MissingTable reads for one Fest day: matches, conference tables, Power Rating,
-cross-conference leaderboards, picks.
+cross-conference leaderboards, each candidate's Fest form, picks.
 
 Read-only. Every call is logged-in (`MT_MOTD_TOKEN`, the motd-agent service account,
 `X-MT-Client: sb-agents`); writing the pick is sb-support's job, with the same token.
@@ -98,6 +98,8 @@ class MotdReader(Protocol):
     async def leaderboards(self, age_group: str, league: str) -> dict[str, Any] | None: ...
 
     async def picks(self, tournament_id: int, day: date) -> list[dict[str, Any]]: ...
+
+    async def fest_forms(self, match_id: int) -> tuple[Any, Any]: ...
 
 
 class LiveMotdMt:
@@ -206,6 +208,26 @@ class LiveMotdMt:
             log.info("no leaderboards for %s %s: %s", age_group, league, reason)
             return None
         return body
+
+    async def fest_forms(self, match_id: int) -> tuple[Any, Any]:
+        """Each side's raw `tournament_form` from the matchup (SB-1997): (home, away).
+
+        Optional input: null, an absent key (MT before SB-1997, a non-tournament match)
+        and a failed read are all (None, None), never a failed run.
+        """
+        try:
+            body = await self._json(f"/api/matches/{match_id}/matchup", {})
+        except MtError:
+            log.warning("no matchup for match %s", match_id, exc_info=True)
+            return None, None
+        if not isinstance(body, dict):
+            return None, None
+
+        def form(side: str) -> Any:
+            raw = body.get(side)
+            return raw.get("tournament_form") if isinstance(raw, dict) else None
+
+        return form("home"), form("away")
 
     async def picks(self, tournament_id: int, day: date) -> list[dict[str, Any]]:
         body = await self._json(f"/api/tournaments/{tournament_id}/motd", {"date": day.isoformat()})

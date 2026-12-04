@@ -1,3 +1,4 @@
+import pytest
 from motd_fakes import board, leader_row, leaderboards, match, place, row
 
 from motd_agent.scoring import (
@@ -6,6 +7,7 @@ from motd_agent.scoring import (
     HEADLINE_BOTH,
     OTHER,
     TOP3_VS_PLACED,
+    FestForm,
     Leader,
     apply_leaderboards,
     build_placements,
@@ -37,7 +39,7 @@ def test_same_conference_name_in_another_league_is_another_conference() -> None:
 def test_tiers_dominate_everything_inside_a_tier() -> None:
     # One top-3 team vs a placed team elsewhere, in a knockout with Northeast involved...
     one = score(
-        match(1, 10, 20, stage="ad_cup", label="AD Cup", competition=True, round_="final"),
+        match(1, 10, 20, stage="ad_cup", label="AD Cup", competition=True, round_=None),
         place(10, 1, NE),
         place(20, 9, SE),
     )
@@ -249,3 +251,116 @@ def test_a_leaderboard_rank_never_lifts_a_match_out_of_its_tier() -> None:
     lower = score(match(3, 50, 60), place(50, 4, NE, leader=lead), place(60, 4, SE, leader=lead))
     assert order(plain, led) == [2, 1]  # a nudge within the tier
     assert lower.tier < plain.tier and order(lower, plain) == [1, 3]
+
+
+# --- SB-1998: knockout round depth and Fest form -----------------------------------
+
+AD = {"stage": "ad_cup", "label": "AD Cup", "competition": True}
+
+
+def fest(w: int, d: int, l: int, gf: int, ga: int) -> FestForm:  # noqa: E741
+    raw = {
+        "mp": w + d + l,
+        "w": w,
+        "d": d,
+        "l": l,
+        "gf": gf,
+        "ga": ga,
+        "gd": gf - ga,
+        "pts": 3 * w + d,
+        "ppg": round((3 * w + d) / (w + d + l), 2),
+        "unbeaten": l == 0,
+        "clean_sheets": 0,
+        "last": ["W"] * w,
+    }
+    f = FestForm.from_api(raw)
+    assert f is not None
+    return f
+
+
+HOT, WARM, COLD = fest(3, 0, 0, 9, 1), fest(2, 0, 1, 5, 3), fest(0, 1, 2, 1, 6)
+
+
+def test_later_rounds_rank_higher() -> None:
+    rounds = ["round_of_32", "round_of_16", "quarterfinal", "third_place", "semifinal"]
+    scored = [
+        score(
+            match(i, 10 * i, 10 * i + 1, round_=r, **AD),
+            place(10 * i, 2, NE),
+            place(10 * i + 1, 2, SE),
+        )
+        for i, r in enumerate(rounds, 1)
+    ]
+    assert order(*scored) == [5, 4, 3, 2, 1]
+    group = score(
+        match(9, 90, 91, round_="group_stage", stage="group", label="Group"),
+        place(90, 2, NE),
+        place(91, 2, SE),
+    )
+    assert scored[1].score > group.score
+
+
+def test_a_semifinal_beats_an_earlier_round_a_tier_up() -> None:
+    sf = score(match(1, 10, 20, round_="semifinal", **AD), place(10, 5, NE), place(20, 5, SE))
+    r16 = score(match(2, 30, 40, round_="round_of_16", **AD), place(30, 3, NE), place(40, 6, SE))
+    assert (sf.tier, r16.tier) == (BOTH_PLACED, TOP3_VS_PLACED)
+    assert order(r16, sf) == [1, 2]
+
+
+def test_round_is_a_boost_not_an_override() -> None:
+    """A QF between two in-form teams beats an R16 between two cold ones."""
+    qf = score(
+        match(1, 10, 20, round_="quarterfinal", **AD), place(10, 5, NE), place(20, 5, SE), HOT, WARM
+    )
+    sf_cold = score(
+        match(2, 30, 40, round_="semifinal", **AD), place(30, 5, NE), place(40, 5, SE), COLD, COLD
+    )
+    assert order(sf_cold, qf) == [1, 2]
+
+
+def test_both_in_form_beats_one_in_form_beats_none() -> None:
+    m = lambda i: match(i, 10 * i, 10 * i + 1, round_="round_of_16", **AD)  # noqa: E731
+    h = lambda i: place(10 * i, 4, NE)  # noqa: E731
+    a = lambda i: place(10 * i + 1, 4, SE)  # noqa: E731
+    both = score(m(1), h(1), a(1), HOT, WARM)
+    one = score(m(2), h(2), a(2), HOT, COLD)
+    lone = score(m(3), h(3), a(3), HOT, None)
+    none = score(m(4), h(4), a(4), COLD, COLD)
+    assert order(none, lone, one, both)[0] == 1
+    assert both.score - one.score > one.score - none.score
+
+
+def test_unknown_form_is_neither_strong_nor_weak() -> None:
+    m = match(1, 10, 20, round_="round_of_16", **AD)
+    unknown = score(m, place(10, 4, NE), place(20, 4, SE), None, None)
+    plain = score(m, place(10, 4, NE), place(20, 4, SE))
+    assert unknown.score == plain.score
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        {},
+        {"mp": 0, "w": 0, "d": 0, "l": 0, "gf": 0, "ga": 0, "gd": 0, "ppg": 0.0, "unbeaten": True},
+        {"mp": "x"},
+        "3-0-0",
+    ],
+)
+def test_no_finished_fest_match_is_no_form(raw) -> None:
+    assert FestForm.from_api(raw) is None
+
+
+def test_strong_is_unbeaten_or_two_ppg_or_big_gd() -> None:
+    assert fest(0, 1, 0, 0, 0).strong  # one draw: unbeaten
+    assert fest(2, 0, 1, 4, 3).strong  # 2.0 PPG
+    assert fest(1, 0, 2, 7, 3).strong  # +4 GD
+    assert not fest(1, 0, 2, 3, 4).strong
+
+
+def test_rank_slots_reads_forms_by_match_id() -> None:
+    ms = [match(i, 10 * i, 10 * i + 1, round_="round_of_16", **AD) for i in (1, 2)]
+    plc = {(3, t): place(t, 4, c) for t, c in ((10, NE), (11, SE), (20, NE), (21, SE))}
+    (slot,) = rank_slots(ms, plc, {2: (HOT, WARM)})
+    assert [s.match.id for s in slot.ranked] == [2, 1]
+    assert slot.ranked[0].home_form == HOT

@@ -3,8 +3,10 @@
     matches that day? no → nothing (exit 0, no post, no alert)
     per age group: conference tables (+ Power Rating per league, when there is a run;
                    + cross-conference leaderboards per placed league, when MT has them)
+    finals → never offered: MT features each one itself (SB-1989, `auto: true` picks)
+    per candidate in an unpicked slot: both teams' Fest form (matchup, SB-1997)
     per slot (age group, stage):
-        picked already → leave it alone (logged)
+        picked already (a stored pick; an auto final doesn't count) → leave it alone
         < MIN_CANDIDATES matches → a `too_few_loaded` note, no buttons
         else → top 3, deterministic drafts, a suggestion with buttons
 
@@ -19,18 +21,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date
 from typing import Any, Literal
 
 from motd_agent.mt import Match, MotdReader
 from motd_agent.scoring import (
+    FestForm,
+    Forms,
     Placements,
     Slot,
     SlotKey,
     apply_leaderboards,
     build_placements,
     rank_slots,
+    slot_key,
 )
 from motd_agent.slack_post import (
     MIN_CANDIDATES,
@@ -46,6 +51,7 @@ log = logging.getLogger("motd_agent")
 SOURCE = "motd-agent"
 Outcome = Literal["posted", "already_picked", "too_few_loaded"]
 Notify = Callable[..., Any]  # sb_notify.notify's keyword interface
+FORM_CONCURRENCY = 4  # matchup reads in flight at once
 
 
 def default_notify(**fields: Any) -> Any:
@@ -91,8 +97,41 @@ async def _with_leaders(
         return placed
 
 
+async def forms_for(mt: MotdReader, matches: Iterable[Match]) -> Forms:
+    """Both teams' Fest form per match. Unreadable form is None: unknown, not zero."""
+    gate = asyncio.Semaphore(FORM_CONCURRENCY)
+
+    async def one(m: Match) -> tuple[int, tuple[FestForm | None, FestForm | None]]:
+        async with gate:
+            try:
+                home, away = await mt.fest_forms(m.id)
+            except Exception:  # noqa: BLE001 - optional input must not fail the run
+                log.warning("Fest form for match %s skipped", m.id, exc_info=True)
+                return m.id, (None, None)
+        return m.id, (FestForm.from_api(home), FestForm.from_api(away))
+
+    return dict(await asyncio.gather(*(one(m) for m in matches)))
+
+
+def auto_featured(picks: list[dict[str, Any]]) -> set[int]:
+    """Match ids MT features itself (cup finals, SB-1989)."""
+    return {
+        int(mid)
+        for p in picks
+        if p.get("auto") and (mid := (p.get("match") or {}).get("id")) is not None
+    }
+
+
+def offerable(m: Match, featured: set[int]) -> bool:
+    """Not a final: MT already shows every final, so a pick spent on one is wasted."""
+    return m.id not in featured and (m.tournament_round or "").lower() != "final"
+
+
 def is_picked(key: SlotKey, picks: list[dict[str, Any]]) -> bool:
+    """A stored pick fills the slot; an auto-featured final doesn't (SB-1998)."""
     for p in picks:
+        if p.get("auto"):
+            continue
         same_age = (
             p.get("age_group_id") == key.age_group_id
             if p.get("age_group_id") is not None
@@ -122,9 +161,12 @@ async def suggest_day(
         log.info("motd-agent: no matches on %s; nothing to do", day)
         return {}
     picks = await mt.picks(tournament_id, day)
+    featured = auto_featured(picks)
     placements = await placements_for(mt, tournament_id, matches)
+    candidates = [m for m in matches if offerable(m, featured)]
+    forms = await forms_for(mt, [m for m in candidates if not is_picked(slot_key(m), picks)])
     outcomes: dict[SlotKey, Outcome] = {}
-    for slot in rank_slots(matches, placements):
+    for slot in rank_slots(candidates, placements, forms):
         if is_picked(slot.key, picks):
             log.info("motd-agent: %s %s already picked", slot.key.age_group, slot.key.stage_label)
             outcomes[slot.key] = "already_picked"

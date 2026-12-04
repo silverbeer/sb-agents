@@ -165,6 +165,7 @@ class FakeMt:
         rankings: dict[str, dict[str, Any] | None] | None = None,
         picks: list[dict[str, Any]] | None = None,
         leaders: dict[str, dict[str, Any] | None] | Exception | None = None,
+        forms: dict[int, tuple[Any, Any]] | Exception | None = None,
     ) -> None:
         self._matches = matches or []
         self._conferences = conferences or []
@@ -172,6 +173,7 @@ class FakeMt:
         self._rankings = rankings or {}
         self._picks = picks or []
         self._leaders = leaders or {}
+        self._forms = forms or {}
         self.calls: list[tuple[Any, ...]] = []
 
     async def matches(self, tournament_id: int, day: date) -> list[Match]:
@@ -201,3 +203,29 @@ class FakeMt:
     async def picks(self, tournament_id: int, day: date) -> list[dict[str, Any]]:
         self.calls.append(("picks", day))
         return self._picks
+
+    async def fest_forms(self, match_id: int) -> tuple[Any, Any]:
+        self.calls.append(("fest_forms", match_id))
+        if isinstance(self._forms, Exception):
+            raise self._forms
+        return self._forms.get(match_id, (None, None))
+
+
+def form_row(w: int, d: int, l: int, gf: int, ga: int) -> dict[str, Any]:  # noqa: E741
+    """A matchup side's `tournament_form` (MT SB-1997)."""
+    mp = w + d + l
+    return {
+        "tournament_id": 9,
+        "mp": mp,
+        "w": w,
+        "d": d,
+        "l": l,
+        "gf": gf,
+        "ga": ga,
+        "gd": gf - ga,
+        "pts": 3 * w + d,
+        "ppg": round((3 * w + d) / mp, 2),
+        "unbeaten": l == 0,
+        "clean_sheets": 0,
+        "last": ["W"] * w + ["D"] * d + ["L"] * l,
+    }
