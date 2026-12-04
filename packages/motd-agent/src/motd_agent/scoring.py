@@ -6,6 +6,11 @@ in the Southeast, or one conference's best attack against another's best defense
 Conferences are never compared with each other; only a team's standing *in its own
 table* counts.
 
+Later rounds and Fest form count too (SB-1998): a semifinal beats a round of 16, and
+two teams both on a run *at this Fest* meeting is a headline of its own. Both can lift a
+match past a tier; neither is a hard override. A team with no finished Fest match has
+no form (None): unknown, never strong or weak, and the season storyline decides.
+
 Pure: no I/O. `build_placements` turns MT's tables (and the Power Rating, when there is
 a run) into per-team placements; `apply_leaderboards` adds each placed team's best
 top-10 cross-conference leaderboard rank; `score` ranks one match; `rank_slots` groups a
@@ -37,6 +42,34 @@ LEADER_TOP_N = 10  # a cross-conference leaderboard rank is cited when it is thi
 LEADER_BONUS = 1.0  # per team with one: a nudge, worth half a place in the position sum
 
 NORTHEAST_MARKERS = ("northeast", "new england")
+
+# Knockout round depth (SB-1998), in TIER_WEIGHT's units: two rounds deeper (a semifinal
+# over a round of 16) outweighs a tier; one round deeper doesn't. A strong boost, not an
+# override: two in-form teams (FORM_BOTH_STRONG) are worth more than one round.
+ROUND_BONUS = {
+    "final": 2400.0,  # MT features finals itself (SB-1989); run.py never offers one
+    "semifinal": 1800.0,
+    "third_place": 1500.0,
+    "quarterfinal": 1200.0,
+    "round_of_16": 600.0,
+    "round_of_32": 300.0,
+}
+ROUND_LABELS = {
+    "final": "Final",
+    "semifinal": "Semifinal",
+    "third_place": "Third-place match",
+    "quarterfinal": "Quarterfinal",
+    "round_of_16": "Round of 16",
+    "round_of_32": "Round of 32",
+}
+# Both teams' form at this Fest. Two in-form sides are worth a full tier, and more than a
+# round: a quarterfinal between two of them beats a semifinal between two cold ones. One
+# in-form side against a cold or unknown one counts for much less.
+FORM_BOTH_STRONG = 1000.0
+FORM_ONE_STRONG = 250.0
+FORM_PPG_WEIGHT = 5.0  # per Fest PPG point, summed over the sides that have form
+STRONG_PPG = 2.0
+STRONG_GD = 4
 
 # Tiers, best first in the order they rank.
 HEADLINE_BOTH = 4  # top-3 vs top-3 cross-conference AND best attack vs best defense
@@ -119,6 +152,60 @@ class Leader:
     age_group: str
     league: str
 
+
+@dataclass(frozen=True)
+class FestForm:
+    """A team's record at this tournament (MT matchup `tournament_form`, SB-1997)."""
+
+    mp: int
+    w: int
+    d: int
+    l: int  # noqa: E741 - MT's field name
+    gf: int
+    ga: int
+    gd: int
+    ppg: float
+    unbeaten: bool
+    last: tuple[str, ...] = ()
+
+    @property
+    def record(self) -> str:
+        """ "3-0-0": wins, draws, losses."""
+        return f"{self.w}-{self.d}-{self.l}"
+
+    @property
+    def strong(self) -> bool:
+        return self.unbeaten or self.ppg >= STRONG_PPG or self.gd >= STRONG_GD
+
+    @classmethod
+    def from_api(cls, raw: Any) -> FestForm | None:
+        """None for null, an absent key, no finished match, or a shape we can't read."""
+        if not isinstance(raw, dict):
+            return None
+        try:
+            mp = int(raw["mp"])
+            if mp < 1:
+                return None  # absent is not zero: "0-0-0" is never stated
+            w, d, l_ = int(raw["w"]), int(raw["d"]), int(raw["l"])
+            gf, ga = int(raw["gf"]), int(raw["ga"])
+            ppg = _num(raw.get("ppg"))
+            return cls(
+                mp=mp,
+                w=w,
+                d=d,
+                l=l_,
+                gf=gf,
+                ga=ga,
+                gd=int(raw["gd"]) if raw.get("gd") is not None else gf - ga,
+                ppg=ppg if ppg is not None else (3 * w + d) / mp,
+                unbeaten=bool(raw["unbeaten"]) if "unbeaten" in raw else l_ == 0,
+                last=_form(raw.get("last")),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
+
+Forms = dict[int, tuple[FestForm | None, FestForm | None]]  # match id -> (home, away)
 
 Placements = dict[tuple[int, int], Placement]  # (age_group_id, team_id) -> placement
 
@@ -306,6 +393,26 @@ def stage_kind(m: Match) -> str:
     return "group"
 
 
+def round_key(m: Match) -> str | None:
+    """MT's knockout round when it is one we rank (final, semifinal, ...), else None."""
+    r = (m.tournament_round or "").lower()
+    return r if r in ROUND_BONUS else None
+
+
+def both_strong(home: FestForm | None, away: FestForm | None) -> bool:
+    return home is not None and away is not None and home.strong and away.strong
+
+
+def form_bonus(home: FestForm | None, away: FestForm | None) -> float:
+    if both_strong(home, away):
+        bonus = FORM_BOTH_STRONG
+    elif any(f is not None and f.strong for f in (home, away)):
+        bonus = FORM_ONE_STRONG
+    else:
+        bonus = 0.0
+    return bonus + FORM_PPG_WEIGHT * sum(f.ppg for f in (home, away) if f is not None)
+
+
 def cross(a: Placement | None, b: Placement | None) -> bool:
     return a is not None and b is not None and a.conference_key != b.conference_key
 
@@ -343,6 +450,8 @@ class Scored:
     tier: int
     score: float
     combined_ppg: float
+    home_form: FestForm | None = None
+    away_form: FestForm | None = None
 
     @property
     def sort_key(self) -> tuple[float, float, int]:
@@ -350,7 +459,13 @@ class Scored:
         return (-self.score, -self.combined_ppg, self.match.id)
 
 
-def score(m: Match, home: Placement | None, away: Placement | None) -> Scored:
+def score(
+    m: Match,
+    home: Placement | None,
+    away: Placement | None,
+    home_form: FestForm | None = None,
+    away_form: FestForm | None = None,
+) -> Scored:
     t = tier(home, away)
     sides = (home, away)
     pos_sum = sum(
@@ -364,8 +479,11 @@ def score(m: Match, home: Placement | None, away: Placement | None) -> Scored:
     within -= LOW_SAMPLE_PENALTY * sum(1 for p in sides if p is not None and p.low_sample)
     within += RATING_WEIGHT * sum(p.rating_norm or 0.0 for p in sides if p is not None)
     within += LEADER_BONUS * sum(1 for p in sides if p is not None and p.leader is not None)
+    rk = round_key(m)
+    within += ROUND_BONUS[rk] if rk else 0.0
+    within += form_bonus(home_form, away_form)
     ppg = sum(p.ppg or 0.0 for p in sides if p is not None)
-    return Scored(m, home, away, t, t * TIER_WEIGHT + within, ppg)
+    return Scored(m, home, away, t, t * TIER_WEIGHT + within, ppg, home_form, away_form)
 
 
 # --- slots --------------------------------------------------------------------------
@@ -406,17 +524,22 @@ def slot_key(m: Match) -> SlotKey:
     return SlotKey(m.age_group_id, m.age_group, m.stage_key, label)
 
 
-def rank_slots(matches: Iterable[Match], placements: Placements) -> list[Slot]:
+def rank_slots(
+    matches: Iterable[Match], placements: Placements, forms: Forms | None = None
+) -> list[Slot]:
     """The day's matches grouped by (age group, stage), each slot ranked best first."""
     slots: dict[tuple[int, str | None], Slot] = {}
     for m in matches:
         k = slot_key(m)
         slot = slots.setdefault((k.age_group_id, k.stage), Slot(k))
+        hf, af = (forms or {}).get(m.id, (None, None))
         slot.ranked.append(
             score(
                 m,
                 placements.get((m.age_group_id, m.home.id)),
                 placements.get((m.age_group_id, m.away.id)),
+                hf,
+                af,
             )
         )
     for slot in slots.values():

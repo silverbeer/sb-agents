@@ -17,6 +17,9 @@ length limits) plus the MOTD rules:
   on a per-match cross-conference board is stated for the league as a whole ("2nd of
   140 in U17 Homegrown for fewest conceded per match"), never as one conference
   against another; at most one per team.
+- **Round and Fest form lead when they drove the pick (SB-1998).** "Semifinal" is a
+  stage fact, so it may carry progression words. Fest form comes from MT's
+  `tournament_form`; a team with none gets no Fest line, never "0 wins at Fest".
 - **Unplaced teams have no rank.** A team in no table gets no position fact, so nothing
   about its rank can pass the number check.
 
@@ -31,7 +34,17 @@ import re
 from dataclasses import dataclass
 
 from motd_agent.mt import Match
-from motd_agent.scoring import Placement, Scored, attack_vs_defense, cross, stage_kind
+from motd_agent.scoring import (
+    ROUND_LABELS,
+    FestForm,
+    Placement,
+    Scored,
+    attack_vs_defense,
+    both_strong,
+    cross,
+    round_key,
+    stage_kind,
+)
 from motw_agent.candidates import FACT_KINDS, MotwFact
 from motw_agent.writer import (
     BLURB_MAX,
@@ -141,6 +154,11 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
     def add(slug: str, kind: str, text: str, team_id: int | None = None) -> None:
         out.append(MotwFact(id=f"{mid}:{slug}", kind=kind, text=text, team_id=team_id))
 
+    rk = round_key(m)
+    if rk and stage_kind(m) != "showcase":
+        add("round", "stakes", ROUND_LABELS[rk])
+    for slug, text in fest_facts(s):
+        add(slug, "form", text)
     if cross(s.home, s.away):
         assert s.home is not None and s.away is not None
         add(
@@ -210,6 +228,32 @@ def facts_for(s: Scored) -> tuple[MotwFact, ...]:
     return tuple(out)
 
 
+def _gd(f: FestForm) -> str:
+    return f"{f.gd:+d} GD"
+
+
+def fest_facts(s: Scored) -> list[tuple[str, str]]:
+    """(slug, text) form facts for the Fest form: one line when both sides are strong, else
+    one per side that has played. A side with no form gets nothing (absent, not zero)."""
+    h, a, m = s.home_form, s.away_form, s.match
+    if h is not None and a is not None and h.unbeaten and a.unbeaten:
+        return [("fest", f"Both unbeaten at Fest ({h.record} and {a.record})")]
+    if both_strong(h, a):
+        assert h is not None and a is not None
+        text = f"Both in form at Fest ({h.record}, {_gd(h)} and {a.record}, {_gd(a)})"
+        return [("fest", text)]
+    out: list[tuple[str, str]] = []
+    for side, f, name in (("home", h, m.home.name), ("away", a, m.away.name)):
+        if f is not None:
+            out.append(
+                (
+                    f"fest:{side}",
+                    f"{name} at Fest: {f.record}, {f.gf} scored, {f.ga} conceded",
+                )
+            )
+    return out
+
+
 def _who(p: Placement | None, other: Placement | None, name: str) -> str:
     """ "Northeast leader X" / "Southeast #3 X" for a placed team; just X otherwise."""
     if p is None or p.position is None:
@@ -241,9 +285,21 @@ def blurb_for(s: Scored) -> str:
     return text if len(text) <= BLURB_MAX else m.label[:BLURB_MAX]
 
 
-# Reasons in this order: the matchup, then each team's standing (its conference table,
-# then its cross-conference leaderboard rank), then the stage and form.
-_REASON_ORDER = ("xconf", "attack", "defense", "pos", "lead", "nat", "stage", "form")
+# Reasons in this order: the round and Fest form (what this Fest is saying), the matchup,
+# then each team's standing (its conference table, then its cross-conference
+# leaderboard rank), then the stage and season form.
+_REASON_ORDER = (
+    "round",
+    "fest",
+    "xconf",
+    "attack",
+    "defense",
+    "pos",
+    "lead",
+    "nat",
+    "stage",
+    "form",
+)
 
 
 def _slug(fact_id: str) -> str:
@@ -325,7 +381,7 @@ def check_draft(p: Pitch, d: Draft) -> list[str]:
         if (
             not showcase
             and PROGRESSION.search(text)
-            and not any(f.id.endswith(":stage") for f in cited)
+            and not any(f.id.endswith((":stage", ":round")) for f in cited)
         ):
             problems.append(f"{where} talks progression without citing the stage fact")
         common(where, text)

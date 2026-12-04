@@ -217,3 +217,70 @@ def test_central_reads_without_the() -> None:
     from motd_agent.writer import in_conference
 
     assert in_conference(place(1, 1, "Central (Pro Player Pathway)")) == "in Central"
+
+
+# --- SB-1998: round and Fest form ------------------------------------------------------
+
+from motd_agent.scoring import FestForm  # noqa: E402
+
+KO = {"stage": "ad_cup", "label": "AD Cup", "competition": True}
+
+
+def _fest(w: int, d: int, l: int, gf: int, ga: int) -> FestForm:  # noqa: E741
+    f = FestForm.from_api(
+        {
+            "mp": w + d + l,
+            "w": w,
+            "d": d,
+            "l": l,
+            "gf": gf,
+            "ga": ga,
+            "gd": gf - ga,
+            "ppg": (3 * w + d) / (w + d + l),
+            "unbeaten": l == 0,
+        }
+    )
+    assert f is not None
+    return f
+
+
+def _ko(round_: str, hf=None, af=None) -> Pitch:
+    return pitch(
+        score(match(1, 10, 20, round_=round_, **KO), place(10, 1, NE), place(20, 3, SE), hf, af)
+    )
+
+
+def test_semifinal_and_both_unbeaten_lead_the_reasons() -> None:
+    p = _ko("semifinal", _fest(3, 0, 0, 9, 1), _fest(2, 1, 0, 6, 2))
+    d = draft_for(p)
+    assert [r.text for r in d.reasons][:2] == [
+        "Semifinal",
+        "Both unbeaten at Fest (3-0-0 and 2-1-0)",
+    ]
+    assert check_draft(p, d) == []
+
+
+def test_both_in_form_but_not_unbeaten_states_records_and_gd() -> None:
+    p = _ko("quarterfinal", _fest(2, 0, 1, 7, 2), _fest(3, 0, 0, 6, 1))
+    texts = [r.text for r in draft_for(p).reasons]
+    assert "Both in form at Fest (2-0-1, +5 GD and 3-0-0, +5 GD)" in texts
+    assert check_draft(p, draft_for(p)) == []
+
+
+def test_one_sided_form_is_one_line_per_team_and_null_gets_none() -> None:
+    p = _ko("round_of_16", _fest(0, 1, 2, 1, 6), None)
+    fest = [f.text for f in p.facts if ":fest" in f.id]
+    assert fest == ["Team 10 at Fest: 0-1-2, 1 scored, 6 conceded"]
+    assert check_draft(p, draft_for(p)) == []
+
+
+def test_no_round_line_for_group_or_showcase() -> None:
+    assert not [f for f in clash().facts if f.id.endswith(":round")]
+    p = pitch(score(match(1, 10, 20, round_="group_stage", **KO), place(10, 1, NE), None))
+    assert not [f for f in p.facts if f.id.endswith(":round")]
+
+
+def test_progression_talk_may_cite_the_round() -> None:
+    p = _ko("semifinal")
+    ok = _with_reason(p, "Winner reaches the final.", "1:round")
+    assert check_draft(p, ok) == []

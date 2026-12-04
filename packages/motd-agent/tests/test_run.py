@@ -3,7 +3,7 @@ from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from motd_fakes import DAY, FakeMt, board, leader_row, leaderboards, match, row
+from motd_fakes import DAY, FakeMt, board, form_row, leader_row, leaderboards, match, row
 
 from motd_agent.run import is_picked, run, suggest_day
 from motd_agent.scoring import SlotKey
@@ -258,3 +258,74 @@ def test_the_ranking_league_is_the_top_candidates_when_both_share_it() -> None:
     assert league_of("Academy", None) == "Academy"
     assert league_of("Academy", "Homegrown") == "Homegrown"
     assert league_of(None, None) == "Homegrown"
+
+
+# --- SB-1998: auto-featured finals and Fest form ------------------------------------
+
+
+def knockout_day():
+    """U17 AD Cup: one final (MT features it) and four R16 matches."""
+    ko = {"stage": "ad_cup", "label": "AD Cup", "competition": True}
+    return [
+        match(400, 10, 20, round_="final", **ko),
+        *(match(401 + i, 11 + i, 21 + i, round_="round_of_16", **ko) for i in range(4)),
+    ]
+
+
+def auto_final():
+    return [
+        {
+            "age_group": "U17",
+            "age_group_id": 3,
+            "stage": "ad_cup",
+            "auto": True,
+            "match": {"id": 400},
+        }
+    ]
+
+
+async def test_an_auto_featured_final_neither_fills_the_slot_nor_is_offered() -> None:
+    mt = FakeMt(knockout_day(), conferences(), tables(), picks=auto_final())
+    out = Out(slack(), "C")
+    outcomes = await suggest_day(9, DAY, mt, out)
+    assert list(outcomes.values()) == ["posted"]
+    ids = [c["match_id"] for c in out.sent[0]["metadata"]["event_payload"]["candidates"]]
+    assert 400 not in ids and len(ids) == 3
+    assert ("fest_forms", 400) not in mt.calls
+
+
+async def test_a_final_is_never_offered_even_before_mt_lists_it() -> None:
+    mt = FakeMt(knockout_day(), conferences(), tables())
+    out = Out(slack(), "C")
+    await suggest_day(9, DAY, mt, out)
+    ids = [c["match_id"] for c in out.sent[0]["metadata"]["event_payload"]["candidates"]]
+    assert 400 not in ids
+
+
+def test_a_stored_pick_still_fills_the_slot_but_an_auto_one_does_not() -> None:
+    key = SlotKey(3, "U17", "ad_cup", "AD Cup")
+    assert not is_picked(key, auto_final())
+    assert is_picked(key, [*auto_final(), {"age_group_id": 3, "stage": "ad_cup", "auto": False}])
+
+
+async def test_two_in_form_teams_lead_and_name_their_fest_form() -> None:
+    forms = {404: (form_row(3, 0, 0, 9, 1), form_row(2, 1, 0, 6, 2))}
+    mt = FakeMt(knockout_day(), conferences(), tables(), picks=auto_final(), forms=forms)
+    out = Out(slack(), "C")
+    await suggest_day(9, DAY, mt, out)
+    top = out.sent[0]["metadata"]["event_payload"]["candidates"][0]
+    assert top["match_id"] == 404
+    texts = [r["text"] for r in top["reasons"]]
+    assert texts[:2] == ["Round of 16", "Both unbeaten at Fest (3-0-0 and 2-1-0)"]
+
+
+async def test_unreadable_fest_form_never_fails_the_run() -> None:
+    mt = FakeMt(knockout_day(), conferences(), tables(), forms=MtError("matchup down"))
+    outcomes = await suggest_day(9, DAY, mt, Out(slack(), "C"))
+    assert list(outcomes.values()) == ["posted"]
+
+
+async def test_picked_slots_read_no_fest_form() -> None:
+    mt = FakeMt(day_matches(), conferences(), tables(), picks=picked_ad_cup())
+    await suggest_day(9, DAY, mt, Out(slack(), "C"))
+    assert not [c for c in mt.calls if c[0] == "fest_forms" and 200 <= c[1] < 300]
