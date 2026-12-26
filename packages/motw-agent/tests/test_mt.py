@@ -1,5 +1,7 @@
+import base64
+import json
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -8,7 +10,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from motw_agent import fixtures
-from motw_agent.mt import LiveMt, MtError
+from motw_agent.mt import LiveMt, MtError, expiry_warning, token_expiry, token_reason
 
 WEEK = date(2026, 11, 9)
 
@@ -132,3 +134,71 @@ def test_slot_pick_reads_the_slot_and_tolerates_an_old_mt() -> None:
     assert slot_pick(body, Slot("pathway", "U16"))["match"]["id"] == 3
     assert slot_pick(body, Slot("main", "U16")) is None
     assert slot_pick({"motw": {"match": {"id": 9}}}, Slot("main", "U16"))["match"]["id"] == 9
+
+
+# --- the MT token's expiry (SB-2321) ---------------------------------------------------
+
+NOW = datetime(2027, 1, 20, 12, 0, tzinfo=UTC)
+
+
+def jwt(exp: datetime) -> str:
+    """A token shaped like MT's: only the claims matter, the signature is never checked here."""
+
+    def part(obj: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    return f"{part({'alg': 'HS256'})}.{part({'exp': int(exp.timestamp()), 'aud': 'mt-ai-api'})}.sig"
+
+
+@pytest.mark.parametrize("token", ["", "opaque", "a.b.c", "a.e30.c"])
+def test_a_token_without_a_readable_exp_has_no_expiry(token: str) -> None:
+    assert token_expiry(token) is None
+    assert token_reason(token, NOW) is None
+    assert expiry_warning(token, NOW) is None
+
+
+def test_an_expired_token_is_the_reason() -> None:
+    reason = token_reason(jwt(datetime(2026, 12, 2, 15, 11, tzinfo=UTC)), NOW)
+    assert reason is not None and "MT token expired 2026-12-02" in reason
+    assert "Rotating the MT token" in reason
+    assert token_reason(jwt(NOW + timedelta(days=1)), NOW) is None
+
+
+@pytest.mark.parametrize(
+    ("exp", "expected"),
+    [
+        (NOW + timedelta(days=8), None),
+        (NOW + timedelta(days=5, hours=1), "expires 2027-01-25 13:00 UTC, in 5 days"),
+        (NOW + timedelta(days=1, hours=1), "in 1 day."),
+        (NOW + timedelta(hours=3), "today"),
+        (NOW - timedelta(days=1), "expired 2027-01-19 12:00 UTC"),
+    ],
+)
+def test_expiry_warning_window(exp: datetime, expected: str | None) -> None:
+    line = expiry_warning(jwt(exp), NOW)
+    if expected is None:
+        assert line is None
+    else:
+        assert line is not None and expected in line and "Rotating the MT token" in line
+
+
+async def test_an_mt_failure_with_an_expired_token_carries_the_reason() -> None:
+    def broken(**_: Any) -> Any:
+        raise RuntimeError("401")
+
+    token = jwt(datetime(2026, 12, 2, tzinfo=UTC))
+    mt = LiveMt(mcp_url="http://127.0.0.1:8000/mcp/", token=token, mcp_http_factory=broken)
+    with pytest.raises(MtError) as caught:
+        await mt.candidates(WEEK)
+    assert caught.value.reason is not None and "expired 2026-12-02" in caught.value.reason
+    assert token not in str(caught.value)
+
+
+async def test_an_mt_failure_with_a_good_token_has_no_reason() -> None:
+    def broken(**_: Any) -> Any:
+        raise RuntimeError("down")
+
+    mt = LiveMt(token=jwt(datetime(2099, 1, 1, tzinfo=UTC)), mcp_http_factory=broken)
+    with pytest.raises(MtError) as caught:
+        await mt.candidates(WEEK)
+    assert caught.value.reason is None

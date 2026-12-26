@@ -19,7 +19,7 @@ from sb_models import ModelConfigError, resolve
 
 from motw_agent.evals import evaluate_posted
 from motw_agent.mt import SLOTS, LiveMt, Slot, parse_week
-from motw_agent.run import Config, Out, overall, remind_week, suggest_week
+from motw_agent.run import Config, Out, overall, remind_week, suggest_week, warn_token_expiry
 from motw_agent.writer import build_writer
 from sb_obs import setup_telemetry
 
@@ -55,6 +55,9 @@ async def _main(args: argparse.Namespace) -> int:
 
         client = AsyncWebClient(token=token)
     out = Out(client, cfg.channel, dry_run=args.dry_run)
+    await warn_token_expiry(
+        client, cfg.alert_channel, os.environ.get("MT_AGENT_MCP_TOKEN", ""), args.dry_run
+    )
     writer = build_writer()
     evaluate = None if args.dry_run else evaluate_posted
     slots = tuple(Slot.parse(v) for v in args.slot) if args.slot else SLOTS

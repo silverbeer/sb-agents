@@ -15,6 +15,7 @@ from motw_agent.run import (
     remind_week,
     suggest,
     suggest_week,
+    warn_token_expiry,
 )
 from motw_agent.slack_post import EVENT_TYPE, find_suggestion
 
@@ -331,3 +332,158 @@ def test_overall_outcome() -> None:
     assert overall(["posted", "error", "none"]) == "error"
     assert overall(["already_picked", "posted"]) == "posted"
     assert overall(["picked", "skipped"]) == "picked"
+
+
+# --- one note per run (SB-2321) --------------------------------------------------------
+
+NO_FIXTURES = "No pool fixtures are dated Nov 9-Nov 15."
+
+
+class SlotMt(FakeMt):
+    """Answers each slot from its own entry: a pick, a CandidatesResult or an MtError."""
+
+    def __init__(self, by_slot: dict) -> None:
+        super().__init__()
+        self.by_slot = by_slot
+
+    async def current_pick(self, week, slot=None):
+        v = self.by_slot.get(slot)
+        return v if isinstance(v, dict) else None
+
+    async def candidates(self, week, limit=5, slot=None):
+        v = self.by_slot.get(slot)
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+
+async def test_no_fixtures_anywhere_is_one_line() -> None:
+    client = fake_slack()
+    mt = FakeMt(result=fixtures.result(candidates=[], reason=NO_FIXTURES))
+    outcomes = await suggest_week(WEEK, mt, scripted_writer()[0], out(client))
+    assert set(outcomes.values()) == {"none"}
+    [call] = client.chat_postMessage.await_args_list
+    assert call.kwargs["text"] == (
+        "MOTW, week of Nov 9: no eligible fixtures in any league or age group "
+        "(No pool fixtures are dated Nov 9-Nov 15)."
+    )
+
+
+async def test_the_same_error_everywhere_is_one_line_naming_the_cause() -> None:
+    client = fake_slack()
+    mt = FakeMt(result=MtError("ExceptionGroup: 401", reason="the MT token expired 2026-12-02"))
+    await suggest_week(WEEK, mt, scripted_writer()[0], out(client))
+    [call] = client.chat_postMessage.await_args_list
+    text = call.kwargs["text"]
+    assert text.startswith("MOTW, week of Nov 9: couldn't read MT for every league and age group")
+    assert "MT token expired 2026-12-02" in text and "ExceptionGroup" not in text
+
+
+async def test_an_unexplained_error_stays_generic() -> None:
+    client = fake_slack()
+    await suggest_week(WEEK, FakeMt(result=MtError("mcp down")), scripted_writer()[0], out(client))
+    [call] = client.chat_postMessage.await_args_list
+    assert "(MT didn't answer). It's logged." in call.kwargs["text"]
+    assert "mcp" not in call.kwargs["text"]
+
+
+async def test_mixed_outcomes_are_one_note_listing_each_slot_plus_the_posts() -> None:
+    u15, u16, u17 = Slot("main", "U15"), Slot("main", "U16"), Slot("main", "U17")
+    mt = SlotMt(
+        {
+            u15: PICKED,
+            u16: fixtures.result(candidates=[], reason=NO_FIXTURES),
+            u17: fixtures.result("top-clash"),
+        }
+    )
+    client = fake_slack()
+    outcomes = await suggest_week(
+        WEEK, mt, writer_for("top-clash")[0], out(client), slots=(u15, u16, u17)
+    )
+    assert outcomes == {u15: "already_picked", u16: "none", u17: "posted"}
+    posts = [c.kwargs for c in client.chat_postMessage.await_args_list]
+    assert len(posts) == 2 and "blocks" in posts[0]  # U17's suggestion, then the one note
+    assert posts[1]["text"] == (
+        "MOTW, week of Nov 9:\n"
+        "• U15: already picked (A vs B). Leaving it alone.\n"
+        "• U16: no eligible fixtures (No pool fixtures are dated Nov 9-Nov 15)."
+    )
+
+
+async def test_some_slots_name_them_instead_of_every_age_group() -> None:
+    client = fake_slack()
+    mt = FakeMt(result=fixtures.result(candidates=[], reason=""))
+    slots = (Slot("main", "U15"), Slot("pathway", "U16"))
+    await suggest_week(WEEK, mt, scripted_writer()[0], out(client), slots=slots)
+    [call] = client.chat_postMessage.await_args_list
+    assert (
+        call.kwargs["text"] == "MOTW, week of Nov 9: no eligible fixtures in U15, U16 Pro Pathway."
+    )
+
+
+async def test_one_slot_keeps_the_single_note() -> None:
+    client = fake_slack()
+    mt = FakeMt(result=fixtures.result(candidates=[], reason=NO_FIXTURES))
+    await suggest_week(WEEK, mt, scripted_writer()[0], out(client), slots=(Slot("main", "U15"),))
+    [call] = client.chat_postMessage.await_args_list
+    assert call.kwargs["text"] == (
+        "MOTW: no eligible fixtures for U15, week of Nov 9 "
+        "(No pool fixtures are dated Nov 9-Nov 15)."
+    )
+
+
+async def test_thursday_fresh_suggestions_share_one_note_too() -> None:
+    client = fake_slack()
+    mt = FakeMt(result=fixtures.result(candidates=[], reason=NO_FIXTURES))
+    outcomes = await remind_week(WEEK, mt, scripted_writer()[0], out(client), ["U1"])
+    assert set(outcomes.values()) == {"none"}
+    assert client.chat_postMessage.await_count == 1
+
+
+# --- the MT token warning (SB-2321) -----------------------------------------------------
+
+
+def _expiring(days: float) -> str:
+    import base64
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    exp = int((datetime.now(UTC) + timedelta(days=days)).timestamp())
+    body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"h.{body}.s"
+
+
+async def test_a_token_near_expiry_warns_sb_alerts() -> None:
+    client = fake_slack()
+    await warn_token_expiry(client, "C_ALERTS", _expiring(3.5), dry_run=False)
+    kwargs = client.chat_postMessage.await_args.kwargs
+    assert kwargs["channel"] == "C_ALERTS" and "in 3 days" in kwargs["text"]
+
+
+async def test_a_fresh_token_or_no_channel_warns_nobody() -> None:
+    client = fake_slack()
+    await warn_token_expiry(client, "C_ALERTS", _expiring(20), dry_run=False)
+    await warn_token_expiry(client, "", _expiring(1), dry_run=False)
+    assert client.chat_postMessage.await_count == 0
+
+
+async def test_the_warning_is_printed_on_a_dry_run(capsys: pytest.CaptureFixture) -> None:
+    client = fake_slack()
+    await warn_token_expiry(client, "C_ALERTS", _expiring(-1), dry_run=True)
+    assert client.chat_postMessage.await_count == 0
+    assert "[C_ALERTS]" in capsys.readouterr().out
+
+
+async def test_a_failed_warning_never_fails_the_run() -> None:
+    client = fake_slack()
+    client.chat_postMessage = AsyncMock(side_effect=RuntimeError("not_in_channel"))
+    await warn_token_expiry(client, "C_ALERTS", _expiring(1), dry_run=False)
+
+
+def test_the_alert_channel_defaults_to_sb_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from motw_agent.run import Config
+
+    monkeypatch.delenv("MOTW_ALERT_CHANNEL", raising=False)
+    assert Config.from_env().alert_channel == "C0CDUDR6N6N"
+    monkeypatch.setenv("MOTW_ALERT_CHANNEL", "C_OTHER")
+    assert Config.from_env().alert_channel == "C_OTHER"
