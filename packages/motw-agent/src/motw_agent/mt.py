@@ -7,10 +7,12 @@ Writing a pick is sb-support's job (SB-1546), with a different, write-scoped tok
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
@@ -76,7 +78,56 @@ def slot_pick(body: dict[str, Any], slot: Slot | None) -> dict[str, Any] | None:
 
 
 class MtError(RuntimeError):
-    """MT could not be read. The message is for logs, never for Slack."""
+    """MT could not be read. The message is for logs, never for Slack; `reason`, when set,
+    is a cause safe to show there (SB-2321)."""
+
+    def __init__(self, message: str, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+ROTATE_HINT = "rotate it: docs/notes/motw-agent.md, 'Rotating the MT token'"
+WARN_DAYS = 7  # the CronJobs run Tue and Thu, so a 7-day window always gets a warning
+
+
+def token_expiry(token: str) -> datetime | None:
+    """The JWT's `exp`, read without verifying (MT verifies). Never logs or returns the token."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+        return datetime.fromtimestamp(int(claims["exp"]), UTC)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def token_reason(token: str, now: datetime | None = None) -> str | None:
+    """Why MT refuses the token, when the token itself says so: it has expired."""
+    exp = token_expiry(token)
+    if exp is not None and exp <= (now or datetime.now(UTC)):
+        return f"the MT token expired {exp:%Y-%m-%d}; {ROTATE_HINT}"
+    return None
+
+
+def expiry_warning(token: str, now: datetime | None = None) -> str | None:
+    """An #sb-alerts line when the MT token has expired or expires within WARN_DAYS."""
+    exp = token_expiry(token)
+    now = now or datetime.now(UTC)
+    if exp is None or exp - now > timedelta(days=WARN_DAYS):
+        return None
+    users = "motw-agent and mt-agent"
+    if exp <= now:
+        return (
+            f"⚠️ sb-agents' MT token expired {exp:%Y-%m-%d %H:%M} UTC: {users} can't read MT "
+            f"until it is rotated. To {ROTATE_HINT}."
+        )
+    days = (exp - now).days
+    when = "today" if days == 0 else f"in {days} day{'s' if days != 1 else ''}"
+    return (
+        f"⚠️ sb-agents' MT token ({users}) expires {exp:%Y-%m-%d %H:%M} UTC, {when}. "
+        f"To {ROTATE_HINT}."
+    )
 
 
 def today_eastern(now: datetime | None = None) -> date:
@@ -155,7 +206,9 @@ class LiveMt:
                     args |= slot.as_dict()
                 result = await session.call_tool(TOOL, args)
         except Exception as exc:  # noqa: BLE001 - transport, auth, protocol: all "MT down"
-            raise MtError(f"{TOOL}: {type(exc).__name__}: {exc}") from exc
+            raise MtError(
+                f"{TOOL}: {type(exc).__name__}: {exc}", reason=token_reason(self.token)
+            ) from exc
         if result.is_error or not isinstance(result.structured_content, dict):
             raise MtError(f"{TOOL} failed: {result.content}")
         return CandidatesResult.model_validate(result.structured_content)

@@ -134,18 +134,53 @@ op run --env-file=.env.op --env-file=.env.mt.op -- uv run motw-agent suggest --s
 `--dry-run` prints the `chat.postMessage` arguments (blocks + metadata) instead of
 posting; it still reads MT and calls the model. `remind --dry-run` still reads Slack
 history when `SLACK_BOT_TOKEN` is set. Exit 0 for every expected outcome (posted,
-already picked, nothing eligible, reminded, skipped), 1 when MT or Slack failed; MT
-failures also post a generic note to the channel (details in the logs only).
+already picked, nothing eligible, reminded, skipped), 1 when MT or Slack failed.
+
+Slots with nothing to pick (already picked, no eligible fixtures, MT failed) share **one
+note per run** (SB-2321): the same outcome everywhere is one line, e.g. `MOTW, week of
+Dec 21: no eligible fixtures in any league or age group (No pool fixtures are dated
+Dec 21-Dec 27).`; mixed outcomes are one message with a line per slot. An MT failure
+names its cause only when it is safe to show: an expired MT token says so, with its date;
+anything else is `MT didn't answer` (details in the logs only).
 
 | Env | Source |
 |---|---|
 | `SLACK_BOT_TOKEN` | `op://agents/sb-slack/bot-token` (sb-support's bot, so its approval handler owns the message) |
 | `ANTHROPIC_API_KEY` | `op://agents/anthropic_key/password` |
-| `MT_AGENT_MCP_TOKEN` | `op://agents/mt-agent/token` (MT read account; expires ~2026-12-02) |
+| `MT_AGENT_MCP_TOKEN` | `op://agents/mt-agent/token` (MT read account `sb_agents_public`; **30 days at most**, see below) |
+| `MOTW_ALERT_CHANNEL` | optional, default `C0CDUDR6N6N` (#sb-alerts): where the token warning goes |
 | `MOTW_SLACK_CHANNEL` | #mt-admin-picks channel id (`C...`); ConfigMap `motw-agent` |
 | `MOTW_APPROVERS` | comma-separated Slack user ids to @mention; ConfigMap `motw-agent` |
 | `MOTW_AGENT_MODEL` | optional, default `anthropic:claude-haiku-5-5` (registry) |
 | `MT_API_URL` / `MT_MCP_URL` | optional, default `https://api.missingtable.com` / `.../mcp/` |
+
+## Rotating the MT token
+
+`MT_AGENT_MCP_TOKEN` is an MT API-account token: HS256, audience `mt-ai-api`, **30 days
+at most**. motw-agent and mt-agent share it. It expired unnoticed on 2026-12-02 and MOTW
+failed for three weeks, so every run now reads its `exp` claim (never the value) and
+posts to #sb-alerts once it is within 7 days of expiry or past it (SB-2321).
+
+From a **human terminal** (the agent 1Password account is read-only, and a shell with
+`CLAUDECODE` set gets it from `~/.zshenv`, hence `env -u`):
+
+```bash
+umask 077
+f=~/.config/mt/sb_agents_public.prod.jwt
+kubectl --context lke560651-ctx -n missing-table exec deploy/missing-table-backend -- \
+  /app/.venv/bin/python scripts/manage_ai_users.py token sb_agents_public --days 30 --out - > "$f" \
+&& env -u OP_SERVICE_ACCOUNT_TOKEN op item edit mt-agent --vault agents "token=$(<"$f")" >/dev/null \
+&& rm "$f" && echo OK
+```
+
+Then push it to the cluster and restart the long-running reader:
+
+```bash
+bash k3s/provision-secret.sh
+kubectl --context rancher-desktop -n sb-agents rollout restart deploy/mt-agent
+```
+
+The CronJobs read the Secret at their next run.
 
 ## Deploying (k3s on the mini)
 
